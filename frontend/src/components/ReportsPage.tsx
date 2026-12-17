@@ -7,6 +7,7 @@ import type {
   Project,
   ProjectMember,
   ProjectTask,
+  TaskDailyReport,
   UserProfile,
 } from '../types/auth'
 
@@ -47,17 +48,33 @@ interface ProjectReportRow {
   employees: EmployeeProjectRow[]
 }
 
+interface DailyReportEntry {
+  report: TaskDailyReport
+  task: ProjectTask
+  project: Project
+  employeeName: string
+  department: string
+}
+
+function clampPercent(value: number) {
+  return Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0))
+}
+
 function calculateTaskStats(tasks: ProjectTask[]): TaskStats {
   const done = tasks.filter((task) => task.status === 'Done').length
   const current = tasks.filter((task) => task.status === 'InProgress').length
   const pending = tasks.filter((task) => task.status === 'Todo').length
   const total = tasks.length
+  const completionPct =
+    total === 0
+      ? 0
+      : tasks.reduce((sum, task) => sum + clampPercent(task.completionPercent), 0) / total
   return {
     total,
     done,
     current,
     pending,
-    completionPct: total === 0 ? 0 : (done / total) * 100,
+    completionPct,
   }
 }
 
@@ -179,6 +196,11 @@ export function ReportsPage({
             <span className="reports-task-dates">
               {formatDate(task.startDate)} → {formatDate(task.deliveryDate)}
             </span>
+            <div className="reports-task-progress">
+              <span>{Math.round(clampPercent(task.completionPercent))}%</span>
+              {renderProgress(task.completionPercent, 'compact task-progress')}
+              {(task.dailyReports?.length ?? 0) > 0 && <small>{r.dailyReportBasis}</small>}
+            </div>
           </div>
         </li>
       ))}
@@ -275,6 +297,41 @@ export function ReportsPage({
       )
   }, [lang, managementRows])
 
+  const dailyReportGroups = useMemo(() => {
+    const rows: DailyReportEntry[] = projects.flatMap((project) =>
+      project.tasks.flatMap((task) =>
+        (task.dailyReports ?? []).map((report) => {
+          const member = project.employees.find((employee) => employee.id === report.userId)
+          const assignee = (task.assignees ?? []).find((item) => item.id === report.userId)
+          return {
+            report,
+            task,
+            project,
+            employeeName: member?.fullName || assignee?.fullName || report.userName,
+            department: member?.department || assignee?.department || '',
+          }
+        }),
+      ),
+    )
+
+    rows.sort((a, b) => {
+      const byDate = b.report.reportDate.localeCompare(a.report.reportDate)
+      if (byDate !== 0) return byDate
+      const byCreated = b.report.createdAtUtc.localeCompare(a.report.createdAtUtc)
+      if (byCreated !== 0) return byCreated
+      return a.employeeName.localeCompare(b.employeeName, lang === 'ar' ? 'ar' : 'en')
+    })
+
+    const grouped = new Map<string, DailyReportEntry[]>()
+    rows.forEach((entry) => {
+      const dateKey = entry.report.reportDate.slice(0, 10)
+      const existing = grouped.get(dateKey)
+      if (existing) existing.push(entry)
+      else grouped.set(dateKey, [entry])
+    })
+    return Array.from(grouped, ([date, entries]) => ({ date, entries }))
+  }, [lang, projects])
+
   const managementKpis = useMemo(() => {
     const stats = calculateTaskStats(projects.flatMap((project) => project.tasks))
     return {
@@ -327,13 +384,8 @@ export function ReportsPage({
         ) : (
           <div className="reports-performance-body">
             <div
-              className="reports-donut"
-              style={
-                {
-                  '--done-pct': `${employeeKpis.completionPct}%`,
-                  '--current-pct': `${employeeKpis.completionPct + ((employeeKpis.current / employeeKpis.total) * 100)}%`,
-                } as CSSProperties
-              }
+              className="reports-donut completion-only"
+              style={{ '--done-pct': `${employeeKpis.completionPct}%` } as CSSProperties}
             >
               <div className="reports-donut-inner">
                 <strong>{Math.round(employeeKpis.completionPct)}%</strong>
@@ -344,21 +396,15 @@ export function ReportsPage({
             <div className="reports-performance-legend">
               <div className="reports-legend-row completed">
                 <span className="reports-legend-dot" />
-                <span className="reports-legend-label">{r.completedTasks}</span>
-                <strong>{employeeKpis.done}</strong>
-                <small>{Math.round((employeeKpis.done / employeeKpis.total) * 100)}%</small>
+                <span className="reports-legend-label">{r.reportedCompletion}</span>
+                <strong>{Math.round(employeeKpis.completionPct)}%</strong>
+                <small>{r.dailyReportBasis}</small>
               </div>
-              <div className="reports-legend-row current">
+              <div className="reports-legend-row remaining">
                 <span className="reports-legend-dot" />
-                <span className="reports-legend-label">{r.currentTasks}</span>
-                <strong>{employeeKpis.current}</strong>
-                <small>{Math.round((employeeKpis.current / employeeKpis.total) * 100)}%</small>
-              </div>
-              <div className="reports-legend-row pending">
-                <span className="reports-legend-dot" />
-                <span className="reports-legend-label">{r.pendingTasks}</span>
-                <strong>{employeeKpis.pending}</strong>
-                <small>{Math.round((employeeKpis.pending / employeeKpis.total) * 100)}%</small>
+                <span className="reports-legend-label">{r.remainingCompletion}</span>
+                <strong>{Math.round(100 - employeeKpis.completionPct)}%</strong>
+                <small>{r.remainingLabel}</small>
               </div>
             </div>
           </div>
@@ -382,6 +428,7 @@ export function ReportsPage({
           <div className="reports-project-list">
             {myTasksByProject.map(({ project, tasks }) => {
               const groups = groupedTasks(tasks)
+              const stats = calculateTaskStats(tasks)
               return (
                 <article className="reports-project-card" key={project.id}>
                   <div className="reports-project-head">
@@ -413,6 +460,8 @@ export function ReportsPage({
                       {r.completedTasks}: {groups.completed.length}
                     </span>
                   </div>
+
+                  {renderProgress(stats.completionPct)}
 
                   {tasks.length === 0 ? (
                     <p className="reports-no-tasks">{r.noTasks}</p>
@@ -447,6 +496,64 @@ export function ReportsPage({
         )}
       </section>
     </>
+  )
+
+  const renderDailyReportLog = () => (
+    <section className="users-panel reports-daily-log-panel">
+      <div className="panel-header">
+        <div>
+          <h2>{r.dailyReportsTitle}</h2>
+          <p>{r.dailyReportsSubtitle}</p>
+        </div>
+        <span className="missions-count-pill">
+          {dailyReportGroups.reduce((total, group) => total + group.entries.length, 0)}
+        </span>
+      </div>
+
+      {dailyReportGroups.length === 0 ? (
+        <div className="reports-empty reports-empty-compact">
+          <p>{r.noDailyReports}</p>
+        </div>
+      ) : (
+        <div className="reports-daily-groups">
+          {dailyReportGroups.map((group) => (
+            <article className="reports-daily-group" key={group.date}>
+              <div className="reports-daily-date">
+                <strong>{formatDate(group.date)}</strong>
+                <span>
+                  {group.entries.length} {r.dailyReportsCount}
+                </span>
+              </div>
+              <ul className="reports-daily-list">
+                {group.entries.map((entry) => (
+                  <li className="reports-daily-item" key={entry.report.id}>
+                    <div className="reports-daily-employee">
+                      <strong>{entry.employeeName}</strong>
+                      <small>{entry.department || '—'}</small>
+                      {renderProgress(entry.report.completionPercent, 'micro')}
+                    </div>
+                    <div className="reports-daily-details">
+                      <div className="reports-daily-context">
+                        <span className="reports-daily-project">{entry.project.name}</span>
+                        <strong>{entry.task.title}</strong>
+                        <span className={`reports-status-chip ${entry.task.status.toLowerCase()}`}>
+                          {taskStatusLabel(entry.task.status)}
+                        </span>
+                      </div>
+                      <p>{entry.report.summary}</p>
+                    </div>
+                    <div className="reports-daily-progress">
+                      <span>{Math.round(clampPercent(entry.report.completionPercent))}%</span>
+                      <small>{r.reportProgressLabel}</small>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
   )
 
   const renderManagementView = () => (
@@ -490,13 +597,8 @@ export function ReportsPage({
         ) : (
           <div className="reports-performance-body">
             <div
-              className="reports-donut"
-              style={
-                {
-                  '--done-pct': `${managementKpis.completionPct}%`,
-                  '--current-pct': `${managementKpis.completionPct + (managementKpis.current / managementKpis.total) * 100}%`,
-                } as CSSProperties
-              }
+              className="reports-donut completion-only"
+              style={{ '--done-pct': `${managementKpis.completionPct}%` } as CSSProperties}
             >
               <div className="reports-donut-inner">
                 <strong>{Math.round(managementKpis.completionPct)}%</strong>
@@ -507,26 +609,22 @@ export function ReportsPage({
             <div className="reports-performance-legend">
               <div className="reports-legend-row completed">
                 <span className="reports-legend-dot" />
-                <span className="reports-legend-label">{r.completedTasks}</span>
-                <strong>{managementKpis.done}</strong>
-                <small>{Math.round((managementKpis.done / managementKpis.total) * 100)}%</small>
+                <span className="reports-legend-label">{r.reportedCompletion}</span>
+                <strong>{Math.round(managementKpis.completionPct)}%</strong>
+                <small>{r.dailyReportBasis}</small>
               </div>
-              <div className="reports-legend-row current">
+              <div className="reports-legend-row remaining">
                 <span className="reports-legend-dot" />
-                <span className="reports-legend-label">{r.currentTasks}</span>
-                <strong>{managementKpis.current}</strong>
-                <small>{Math.round((managementKpis.current / managementKpis.total) * 100)}%</small>
-              </div>
-              <div className="reports-legend-row pending">
-                <span className="reports-legend-dot" />
-                <span className="reports-legend-label">{r.pendingTasks}</span>
-                <strong>{managementKpis.pending}</strong>
-                <small>{Math.round((managementKpis.pending / managementKpis.total) * 100)}%</small>
+                <span className="reports-legend-label">{r.remainingCompletion}</span>
+                <strong>{Math.round(100 - managementKpis.completionPct)}%</strong>
+                <small>{r.remainingLabel}</small>
               </div>
             </div>
           </div>
         )}
       </section>
+
+      {renderDailyReportLog()}
 
       <section className="users-panel">
         <div className="panel-header">
@@ -588,6 +686,7 @@ export function ReportsPage({
                           {employeeRow.stats.done}/{employeeRow.stats.total} •{' '}
                           {Math.round(employeeRow.stats.completionPct)}%
                         </small>
+                        {renderProgress(employeeRow.stats.completionPct, 'micro')}
                       </div>
                     ))}
                   </div>

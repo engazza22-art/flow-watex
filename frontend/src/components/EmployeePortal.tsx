@@ -211,9 +211,6 @@ export function EmployeePortal({
     return d.projectStatusInProgress
   }
 
-  const jobTitleLabel = (jobTitle: UserProfile['jobTitle']) =>
-    jobTitle ? t.jobTitles[jobTitle] : '-'
-
   const taskRows = (project: Project) =>
     project.tasks.filter(
       (task: ProjectTask) =>
@@ -607,35 +604,6 @@ export function EmployeePortal({
       </header>
 
       <main className="dash-main">
-        <section className="profile-banner">
-          <div>
-            <p className="welcome-eyebrow">{d.welcomeBack}</p>
-            <h1>{user.fullName}</h1>
-          </div>
-          <div className="profile-meta-grid">
-            <div className="meta-item">
-              <span>{d.username}</span>
-              <strong dir="ltr">@{user.username}</strong>
-            </div>
-            <div className="meta-item">
-              <span>{d.role}</span>
-              <strong>{t.roles.Employee}</strong>
-            </div>
-            <div className="meta-item">
-              <span>{d.jobTitle}</span>
-              <strong>{jobTitleLabel(user.jobTitle)}</strong>
-            </div>
-            <div className="meta-item">
-              <span>{d.department}</span>
-              <strong>{user.department}</strong>
-            </div>
-            <div className="meta-item">
-              <span>{d.lastLogin}</span>
-              <strong>{formatDate(user.lastLoginAtUtc, true)}</strong>
-            </div>
-          </div>
-        </section>
-
         <section className="employee-portal-intro">
           <h2>{d.employeeWorkspaceTitle}</h2>
           <p>{d.employeeWorkspaceBody}</p>

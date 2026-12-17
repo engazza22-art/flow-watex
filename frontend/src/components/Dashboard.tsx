@@ -562,36 +562,6 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
       </header>
 
       <main className="dash-main">
-        {/* Profile Hero */}
-        <section className="profile-banner">
-          <div>
-            <p className="welcome-eyebrow">{d.welcomeBack}</p>
-            <h1>{user.fullName}</h1>
-          </div>
-          <div className="profile-meta-grid">
-            <div className="meta-item">
-              <span>{d.username}</span>
-              <strong dir="ltr">@{user.username}</strong>
-            </div>
-            <div className="meta-item">
-              <span>{d.role}</span>
-              <strong>{t.roles[user.role]}</strong>
-            </div>
-            <div className="meta-item">
-              <span>{d.jobTitle}</span>
-              <strong>{jobTitleLabel(user.jobTitle)}</strong>
-            </div>
-            <div className="meta-item">
-              <span>{d.department}</span>
-              <strong>{user.department}</strong>
-            </div>
-            <div className="meta-item">
-              <span>{d.lastLogin}</span>
-              <strong>{formatDate(user.lastLoginAtUtc)}</strong>
-            </div>
-          </div>
-        </section>
-
         {!isManagement ? (
           <section className="employee-notice-card">
             <div className="notice-icon" aria-hidden="true">

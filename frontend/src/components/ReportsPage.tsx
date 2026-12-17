@@ -670,6 +670,14 @@ export function ReportsPage({
         </div>
 
         <div className="topbar-actions">
+          {user && (
+            <div className="user-chip">
+              <span className="user-chip-name">{user.fullName}</span>
+              <span className="user-chip-sub" dir="ltr">
+                @{user.username}
+              </span>
+            </div>
+          )}
           <button type="button" className="ghost-btn" onClick={() => onNavigate('home')}>
             {t.navHome}
           </button>

@@ -60,13 +60,6 @@ export function HomePage({ lang, user, onToggleLang, onNavigate, onSignOut }: Ho
           <p className="welcome-eyebrow">{h.heroEyebrow}</p>
           <h1>{h.heroTitle}</h1>
           <p className="home-hero-subtitle">{h.heroSubtitle}</p>
-          {user && (
-            <div className="home-session">
-              <span>{h.signedInAs}</span>
-              <strong>{user.fullName}</strong>
-              <span className={`role-badge ${user.role.toLowerCase()}`}>{t.roles[user.role]}</span>
-            </div>
-          )}
         </section>
 
         <section className="users-panel home-links-panel">

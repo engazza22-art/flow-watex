@@ -73,6 +73,18 @@ public sealed record ProjectMember(
 
 public sealed record TaskAssignee(Guid Id, string FullName, string Department);
 
+public sealed class TaskDailyReport
+{
+    public Guid Id { get; set; }
+    public Guid TaskId { get; set; }
+    public Guid UserId { get; set; }
+    public string UserName { get; set; } = string.Empty;
+    public DateTime ReportDate { get; set; }
+    public int CompletionPercent { get; set; }
+    public string Summary { get; set; } = string.Empty;
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
 public sealed class ProjectTask
 {
     public Guid Id { get; set; }
@@ -86,6 +98,8 @@ public sealed class ProjectTask
     public DateTime? StartDate { get; set; }
     public DateTime? DeliveryDate { get; set; }
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+    public int CompletionPercent { get; set; }
+    public List<TaskDailyReport> DailyReports { get; set; } = [];
 }
 
 public sealed class Project
@@ -105,6 +119,28 @@ public sealed class Project
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
 }
 
+public sealed record TaskDailyReportDto(
+    Guid Id,
+    Guid TaskId,
+    Guid UserId,
+    string UserName,
+    DateTime ReportDate,
+    int CompletionPercent,
+    string Summary,
+    DateTime CreatedAtUtc)
+{
+    public static TaskDailyReportDto FromReport(TaskDailyReport report) =>
+        new(
+            report.Id,
+            report.TaskId,
+            report.UserId,
+            report.UserName,
+            report.ReportDate,
+            report.CompletionPercent,
+            report.Summary,
+            report.CreatedAtUtc);
+}
+
 public sealed record ProjectTaskDto(
     Guid Id,
     string Title,
@@ -115,7 +151,9 @@ public sealed record ProjectTaskDto(
     IReadOnlyList<TaskAssignee> Assignees,
     DateTime? StartDate,
     DateTime? DeliveryDate,
-    DateTime CreatedAtUtc
+    DateTime CreatedAtUtc,
+    int CompletionPercent,
+    IReadOnlyList<TaskDailyReportDto> DailyReports
 )
 {
     public static ProjectTaskDto FromTask(ProjectTask task) =>
@@ -129,7 +167,9 @@ public sealed record ProjectTaskDto(
             task.Assignees,
             task.StartDate,
             task.DeliveryDate,
-            task.CreatedAtUtc
+            task.CreatedAtUtc,
+            task.CompletionPercent,
+            task.DailyReports.Select(TaskDailyReportDto.FromReport).ToList()
         );
 }
 
@@ -239,6 +279,19 @@ public sealed class UpdateTaskStatusRequest
 {
     [Required]
     public string Status { get; set; } = TaskStatuses.Todo;
+}
+
+public sealed class CreateTaskDailyReportRequest
+{
+    public DateTime? ReportDate { get; set; }
+
+    [Range(0, 100)]
+    public int CompletionPercent { get; set; }
+
+    [Required]
+    [MinLength(2)]
+    [MaxLength(1000)]
+    public string Summary { get; set; } = string.Empty;
 }
 
 public sealed class AddProjectEmployeesRequest

@@ -14,6 +14,7 @@ public sealed class FlowDbContext(DbContextOptions<FlowDbContext> options) : DbC
     public DbSet<ProjectEmployeeRecord> ProjectEmployees => Set<ProjectEmployeeRecord>();
     public DbSet<ProjectTaskRecord> ProjectTasks => Set<ProjectTaskRecord>();
     public DbSet<ProjectTaskEmployeeRecord> ProjectTaskEmployees => Set<ProjectTaskEmployeeRecord>();
+    public DbSet<TaskDailyReportRecord> TaskDailyReports => Set<TaskDailyReportRecord>();
     public DbSet<MissionRecord> Missions => Set<MissionRecord>();
     public DbSet<MissionFileRecord> MissionFiles => Set<MissionFileRecord>();
     public DbSet<MissionTaskRecord> MissionTasks => Set<MissionTaskRecord>();
@@ -98,6 +99,24 @@ public sealed class FlowDbContext(DbContextOptions<FlowDbContext> options) : DbC
             entity.HasOne(e => e.Task)
                 .WithMany(t => t.Assignees)
                 .HasForeignKey(e => e.TaskId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<TaskDailyReportRecord>(entity =>
+        {
+            entity.ToTable("TaskDailyReports");
+            entity.HasKey(r => r.Id);
+            entity.Property(r => r.Id).ValueGeneratedNever();
+            entity.Property(r => r.UserName).HasMaxLength(120).IsRequired();
+            entity.Property(r => r.Summary).HasMaxLength(1000).IsRequired();
+            entity.Property(r => r.ReportDate).HasColumnType("date");
+            entity.Property(r => r.CreatedAtUtc).HasDefaultValueSql("SYSUTCDATETIME()");
+            entity.HasIndex(r => new { r.TaskId, r.UserId, r.ReportDate });
+            entity.HasIndex(r => r.TaskId);
+
+            entity.HasOne(r => r.Task)
+                .WithMany(t => t.DailyReports)
+                .HasForeignKey(r => r.TaskId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

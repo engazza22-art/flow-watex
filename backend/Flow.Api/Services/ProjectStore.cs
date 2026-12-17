@@ -26,6 +26,8 @@ public sealed class ProjectStore
             .Include(p => p.Employees)
             .Include(p => p.Tasks)
                 .ThenInclude(t => t.Assignees)
+            .Include(p => p.Tasks)
+                .ThenInclude(t => t.DailyReports)
             .ToListAsync();
 
         return records
@@ -338,6 +340,7 @@ public sealed class ProjectStore
 
         ProjectTaskRecord? task = await db.ProjectTasks
             .Include(t => t.Assignees)
+            .Include(t => t.DailyReports)
             .FirstOrDefaultAsync(t => t.Id == taskId && t.ProjectId == projectId);
 
         if (task is null)
@@ -380,6 +383,7 @@ public sealed class ProjectStore
 
         ProjectTaskRecord? task = await db.ProjectTasks
             .Include(t => t.Assignees)
+            .Include(t => t.DailyReports)
             .FirstOrDefaultAsync(t => t.Id == taskId && t.ProjectId == projectId);
 
         if (task is null)
@@ -440,6 +444,78 @@ public sealed class ProjectStore
             CreatedAtUtc = record.CreatedAtUtc
         };
 
+    public async Task<(ProjectTask? Task, string? Error)> AddTaskDailyReportAsync(
+        Guid projectId,
+        Guid taskId,
+        Guid userId,
+        string userName,
+        CreateTaskDailyReportRequest request,
+        Guid? actorId = null,
+        string? actorUsername = null)
+    {
+        await using FlowDbContext db = await _dbFactory.CreateDbContextAsync();
+        bool projectExists = await db.Projects.AnyAsync(p => p.Id == projectId);
+        if (!projectExists)
+        {
+            return (null, "PROJECT_NOT_FOUND");
+        }
+
+        ProjectTaskRecord? task = await db.ProjectTasks
+            .Include(t => t.Assignees)
+            .Include(t => t.DailyReports)
+            .FirstOrDefaultAsync(t => t.Id == taskId && t.ProjectId == projectId);
+
+        if (task is null)
+        {
+            return (null, "TASK_NOT_FOUND");
+        }
+
+        bool isAssigned =
+            task.EmployeeId == userId ||
+            task.Assignees.Any(a => a.UserId == userId);
+
+        if (!isAssigned)
+        {
+            return (null, "TASK_NOT_ASSIGNED");
+        }
+
+        string summary = request.Summary?.Trim() ?? string.Empty;
+        if (summary.Length < 2)
+        {
+            return (null, "INVALID_REPORT_SUMMARY");
+        }
+
+        int percent = Math.Clamp(request.CompletionPercent, 0, 100);
+        DateTime reportDate = (request.ReportDate ?? DateTime.UtcNow).Date;
+
+        var report = new TaskDailyReportRecord
+        {
+            Id = Guid.NewGuid(),
+            TaskId = task.Id,
+            UserId = userId,
+            UserName = string.IsNullOrWhiteSpace(userName) ? "Employee" : userName.Trim(),
+            ReportDate = reportDate,
+            CompletionPercent = percent,
+            Summary = summary,
+            CreatedAtUtc = DateTime.UtcNow
+        };
+
+        // EF fixes up the loaded task.DailyReports navigation from TaskId, so
+        // adding it through the DbSet also updates the in-memory collection.
+        db.TaskDailyReports.Add(report);
+
+        db.LogAudit(
+            actorId,
+            actorUsername ?? string.Empty,
+            "TASK_DAILY_REPORT_ADDED",
+            "ProjectTask",
+            task.Id.ToString(),
+            $"ProjectId={task.ProjectId}; User={report.UserName}; Date={reportDate:yyyy-MM-dd}; Progress={percent}%; Summary='{TrimForAudit(report.Summary)}'.");
+
+        await db.SaveChangesAsync();
+        return (ToDomain(task), null);
+    }
+
     private static ProjectTask ToDomain(ProjectTaskRecord record)
     {
         List<TaskAssignee> assignees = record.Assignees.Count > 0
@@ -453,6 +529,26 @@ public sealed class ProjectStore
 
         TaskAssignee? primary = assignees.FirstOrDefault();
 
+        List<TaskDailyReport> reports = (record.DailyReports ?? [])
+            .OrderByDescending(r => r.ReportDate)
+            .ThenByDescending(r => r.CreatedAtUtc)
+            .Select(r => new TaskDailyReport
+            {
+                Id = r.Id,
+                TaskId = r.TaskId,
+                UserId = r.UserId,
+                UserName = r.UserName,
+                ReportDate = r.ReportDate,
+                CompletionPercent = Math.Clamp(r.CompletionPercent, 0, 100),
+                Summary = r.Summary,
+                CreatedAtUtc = r.CreatedAtUtc
+            })
+            .ToList();
+
+        int completionPercent = reports.Count > 0
+            ? reports[0].CompletionPercent
+            : DefaultCompletionPercent(record.Status);
+
         return new ProjectTask
         {
             Id = record.Id,
@@ -464,8 +560,37 @@ public sealed class ProjectStore
             Assignees = assignees,
             StartDate = record.StartDate,
             DeliveryDate = record.DeliveryDate,
-            CreatedAtUtc = record.CreatedAtUtc
+            CreatedAtUtc = record.CreatedAtUtc,
+            CompletionPercent = completionPercent,
+            DailyReports = reports
         };
+    }
+
+    private static int DefaultCompletionPercent(string status)
+    {
+        if (string.Equals(status, TaskStatuses.Done, StringComparison.OrdinalIgnoreCase))
+        {
+            return 100;
+        }
+
+        if (string.Equals(status, TaskStatuses.InProgress, StringComparison.OrdinalIgnoreCase))
+        {
+            return 25;
+        }
+
+        return 0;
+    }
+
+    private static string TrimForAudit(string value)
+    {
+        const int max = 180;
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return string.Empty;
+        }
+
+        string trimmed = value.Trim();
+        return trimmed.Length <= max ? trimmed : trimmed[..max] + "...";
     }
 
     private static string FormatDate(DateTime? value) =>

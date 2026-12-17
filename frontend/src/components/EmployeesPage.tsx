@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { translateError, translations } from '../i18n/translations'
 import { ApiError, fetchProjectsApi, fetchUsersApi } from '../services/api'
-import type { AppRoute, Language, Project, ProjectTask, UserProfile } from '../types/auth'
+import type {
+  AppRoute,
+  Language,
+  Project,
+  ProjectTask,
+  TaskDailyReport,
+  UserProfile,
+} from '../types/auth'
 
 interface EmployeesPageProps {
   lang: Language
@@ -15,21 +22,27 @@ interface EmployeesPageProps {
 type RatingLevel = 'excellent' | 'good' | 'fair' | 'low' | 'none'
 type StatusFilter = 'All' | 'Active' | 'Inactive'
 
+interface EmployeeTaskRow {
+  task: ProjectTask
+  project: Project
+  latestReport: TaskDailyReport | null
+}
+
 interface EmployeeRow {
   user: UserProfile
   projects: Project[]
   tasks: ProjectTask[]
+  taskRows: EmployeeTaskRow[]
   doneTasks: number
   completionPct: number
   rating: RatingLevel
 }
 
-function ratingFor(total: number, done: number): RatingLevel {
-  if (total === 0) return 'none'
-  const pct = (done / total) * 100
-  if (pct >= 80) return 'excellent'
-  if (pct >= 60) return 'good'
-  if (pct >= 40) return 'fair'
+function ratingFor(completionPct: number, hasTasks: boolean): RatingLevel {
+  if (!hasTasks) return 'none'
+  if (completionPct >= 80) return 'excellent'
+  if (completionPct >= 60) return 'good'
+  if (completionPct >= 40) return 'fair'
   return 'low'
 }
 
@@ -98,27 +111,54 @@ export function EmployeesPage({
     }
   }
 
+  const formatDate = (iso: string | null) => {
+    if (!iso) return '-'
+    return new Date(iso).toLocaleDateString(lang === 'ar' ? 'ar-EG' : 'en-US', {
+      dateStyle: 'medium',
+    })
+  }
+
   const rows = useMemo<EmployeeRow[]>(() => {
     return employees
       .map((employee) => {
         const memberProjects = projects.filter((project) =>
           project.employees.some((member) => member.id === employee.id),
         )
-        const tasks = projects.flatMap((project) =>
-          project.tasks.filter(
-            (task) =>
-              task.employeeId === employee.id ||
-              (task.assignees ?? []).some((assignee) => assignee.id === employee.id),
-          ),
+        const taskRows = projects.flatMap((project) =>
+          project.tasks
+            .filter(
+              (task) =>
+                task.employeeId === employee.id ||
+                (task.assignees ?? []).some((assignee) => assignee.id === employee.id),
+            )
+            .map((task) => {
+              const ownReports = (task.dailyReports ?? [])
+                .filter((report) => report.userId === employee.id)
+                .sort(
+                  (a, b) =>
+                    b.reportDate.localeCompare(a.reportDate) ||
+                    b.createdAtUtc.localeCompare(a.createdAtUtc),
+                )
+              return { task, project, latestReport: ownReports[0] ?? null }
+            }),
         )
+        const tasks = taskRows.map((row) => row.task)
         const doneTasks = tasks.filter((task) => task.status === 'Done').length
+        const completionPct =
+          tasks.length === 0
+            ? 0
+            : tasks.reduce(
+                (sum, task) => sum + Math.min(100, Math.max(0, task.completionPercent ?? 0)),
+                0,
+              ) / tasks.length
         return {
           user: employee,
           projects: memberProjects,
           tasks,
+          taskRows,
           doneTasks,
-          completionPct: tasks.length === 0 ? 0 : (doneTasks / tasks.length) * 100,
-          rating: ratingFor(tasks.length, doneTasks),
+          completionPct,
+          rating: ratingFor(completionPct, tasks.length > 0),
         }
       })
       .sort(
@@ -290,6 +330,45 @@ export function EmployeesPage({
                           <span>
                             {e.doneCount}: {row.doneTasks}
                           </span>
+                        </div>
+
+                        <div className="employee-task-reports">
+                          <h4>{e.dailyReportsTitle}</h4>
+                          {row.taskRows.length === 0 ? (
+                            <p className="employee-task-empty">{e.noTasks}</p>
+                          ) : (
+                            <ul>
+                              {row.taskRows.map(({ task, project, latestReport }) => (
+                                <li key={task.id}>
+                                  <div className="employee-task-report-head">
+                                    <strong>{task.title}</strong>
+                                    <span className="employee-task-progress">
+                                      {Math.min(100, Math.max(0, task.completionPercent ?? 0))}%
+                                    </span>
+                                  </div>
+                                  <span className="employee-task-project">{project.name}</span>
+                                  <div className="employee-report-track">
+                                    <i
+                                      style={{
+                                        width: `${Math.min(100, Math.max(0, task.completionPercent ?? 0))}%`,
+                                      }}
+                                    />
+                                  </div>
+                                  {latestReport ? (
+                                    <div className="employee-latest-report">
+                                      <span>
+                                        {e.latestReport}: {formatDate(latestReport.reportDate)} ·{' '}
+                                        {latestReport.completionPercent}%
+                                      </span>
+                                      <p>{latestReport.summary}</p>
+                                    </div>
+                                  ) : (
+                                    <span className="employee-no-report">{e.noDailyReport}</span>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
                         </div>
                       </div>
 

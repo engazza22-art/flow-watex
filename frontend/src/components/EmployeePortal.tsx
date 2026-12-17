@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { translations, translateError } from '../i18n/translations'
 import {
   ApiError,
+  addTaskDailyReportApi,
   addMissionFilesApi,
   addMissionNoteApi,
   addMissionTaskApi,
@@ -30,6 +31,13 @@ import type {
 } from '../types/auth'
 
 const PROJECT_STATUS_OPTIONS: ProjectStatus[] = ['New', 'InProgress', 'Completed', 'OnHold']
+
+function todayInputValue(): string {
+  const now = new Date()
+  const month = String(now.getMonth() + 1).padStart(2, '0')
+  const day = String(now.getDate()).padStart(2, '0')
+  return `${now.getFullYear()}-${month}-${day}`
+}
 
 interface EmployeePortalProps {
   lang: Language
@@ -60,6 +68,11 @@ export function EmployeePortal({
   const [openTaskId, setOpenTaskId] = useState<string | null>(null)
   const [openingTaskId, setOpeningTaskId] = useState<string | null>(null)
   const [taskNotice, setTaskNotice] = useState<string | null>(null)
+  const [dailyReportDate, setDailyReportDate] = useState(todayInputValue)
+  const [dailyReportPercent, setDailyReportPercent] = useState(0)
+  const [dailyReportSummary, setDailyReportSummary] = useState('')
+  const [dailyReportError, setDailyReportError] = useState<string | null>(null)
+  const [savingDailyReport, setSavingDailyReport] = useState(false)
   const [notifications, setNotifications] = useState<EmployeeNotification[]>([])
   const [unreadCount, setUnreadCount] = useState(0)
   const [showAllNotifications, setShowAllNotifications] = useState(false)
@@ -192,6 +205,11 @@ export function EmployeePortal({
   const openProject = projects.find((project) => project.id === openProjectId) ?? null
   const openTaskProject = projects.find((project) => project.tasks.some((t) => t.id === openTaskId)) ?? null
   const openTask = openTaskProject?.tasks.find((t) => t.id === openTaskId) ?? null
+  const openTaskReports = [...(openTask?.dailyReports ?? [])].sort(
+    (a, b) =>
+      b.reportDate.localeCompare(a.reportDate) ||
+      b.createdAtUtc.localeCompare(a.createdAtUtc),
+  )
 
   const formatDate = (iso: string | null, withTime = false) => {
     if (!iso) return d.projectNoDate
@@ -222,6 +240,10 @@ export function EmployeePortal({
   const handleOpenTask = async (projectId: string, task: ProjectTask) => {
     setOpenTaskId(task.id)
     setTaskNotice(null)
+    setDailyReportError(null)
+    setDailyReportSummary('')
+    setDailyReportDate(todayInputValue())
+    setDailyReportPercent(task.completionPercent ?? 0)
     if (task.status !== 'Todo') return
 
     setOpeningTaskId(task.id)
@@ -245,6 +267,51 @@ export function EmployeePortal({
       // still show the task details even if the status update failed
     } finally {
       setOpeningTaskId(null)
+    }
+  }
+
+  const handleSaveDailyReport = async () => {
+    if (!openTask || !openTaskProject) return
+    const summary = dailyReportSummary.trim()
+    if (summary.length < 2) {
+      setDailyReportError(t.errors.INVALID_REPORT_SUMMARY)
+      return
+    }
+
+    setSavingDailyReport(true)
+    setDailyReportError(null)
+    setTaskNotice(null)
+    try {
+      const updated = await addTaskDailyReportApi(token, openTaskProject.id, openTask.id, {
+        reportDate: dailyReportDate || null,
+        completionPercent: Number(dailyReportPercent),
+        summary,
+      })
+      setProjects((prev) =>
+        prev.map((project) =>
+          project.id !== openTaskProject.id
+            ? project
+            : {
+                ...project,
+                tasks: project.tasks.map((task) => (task.id === updated.id ? updated : task)),
+              },
+        ),
+      )
+      setDailyReportSummary('')
+      setDailyReportPercent(updated.completionPercent ?? Number(dailyReportPercent))
+      setTaskNotice(d.dailyReportSaved)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onSignOut()
+        return
+      }
+      setDailyReportError(
+        err instanceof ApiError
+          ? translateError(lang, err.code, err.accountRole, err.message)
+          : t.errors.UNKNOWN,
+      )
+    } finally {
+      setSavingDailyReport(false)
     }
   }
 
@@ -992,7 +1059,7 @@ export function EmployeePortal({
 
       {openTask && openTaskProject && (
         <div className="modal-backdrop" role="dialog" aria-modal="true">
-          <div className="modal-card">
+          <div className="modal-card project-detail-modal">
             <div className="project-detail-head">
               <div>
                 <p className="welcome-eyebrow">{d.taskDetails}</p>
@@ -1008,6 +1075,7 @@ export function EmployeePortal({
                   onClick={() => {
                     setOpenTaskId(null)
                     setTaskNotice(null)
+                    setDailyReportError(null)
                   }}
                 >
                   {d.closeProject}
@@ -1030,6 +1098,85 @@ export function EmployeePortal({
               </div>
             </div>
             {openTask.description && <p className="project-detail-desc">{openTask.description}</p>}
+
+            <section className="daily-report-section">
+              <div className="daily-report-head">
+                <div>
+                  <p className="welcome-eyebrow">{d.dailyReportTitle}</p>
+                  <p className="daily-report-subtitle">{d.dailyReportSubtitle}</p>
+                </div>
+                <div className="daily-report-current">
+                  <span>{d.taskProgress}</span>
+                  <strong>{openTask.completionPercent ?? 0}%</strong>
+                </div>
+              </div>
+
+              <form
+                className="daily-report-form"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  void handleSaveDailyReport()
+                }}
+              >
+                <div className="modal-row-2">
+                  <label>
+                    <span>{d.dailyReportDate}</span>
+                    <input
+                      type="date"
+                      value={dailyReportDate}
+                      onChange={(event) => setDailyReportDate(event.target.value)}
+                    />
+                  </label>
+                  <label>
+                    <span>{d.dailyReportPercent}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={dailyReportPercent}
+                      onChange={(event) => setDailyReportPercent(Number(event.target.value))}
+                    />
+                  </label>
+                </div>
+                <label>
+                  <span>{d.dailyReportSummary}</span>
+                  <textarea
+                    rows={3}
+                    value={dailyReportSummary}
+                    placeholder={d.dailyReportSummaryPlaceholder}
+                    onChange={(event) => setDailyReportSummary(event.target.value)}
+                  />
+                </label>
+                {dailyReportError && <div className="alert-error">{dailyReportError}</div>}
+                <div className="daily-report-actions">
+                  <button type="submit" className="primary-btn" disabled={savingDailyReport}>
+                    {savingDailyReport ? d.dailyReportSaving : d.dailyReportSubmit}
+                  </button>
+                </div>
+              </form>
+
+              <div className="daily-report-history">
+                <h4>{d.dailyReportHistory}</h4>
+                {openTaskReports.length === 0 ? (
+                  <p className="missions-muted-empty">{d.dailyReportEmpty}</p>
+                ) : (
+                  <ul className="daily-report-list">
+                    {openTaskReports.map((report) => (
+                      <li key={report.id}>
+                        <div className="daily-report-row-head">
+                          <strong>{formatDate(report.reportDate)}</strong>
+                          <span className="daily-report-percent">{report.completionPercent}%</span>
+                        </div>
+                        <span className="daily-report-user" dir="ltr">
+                          @{report.userName}
+                        </span>
+                        <p>{report.summary}</p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </section>
           </div>
         </div>
       )}

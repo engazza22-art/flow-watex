@@ -318,6 +318,68 @@ public sealed class ProjectsController(ProjectStore projectStore, UserStore user
         return Ok(ProjectTaskDto.FromTask(task));
     }
 
+    [HttpPost("{id:guid}/tasks/{taskId:guid}/reports")]
+    [Authorize]
+    public async Task<IActionResult> AddTaskDailyReport(
+        Guid id,
+        Guid taskId,
+        [FromBody] CreateTaskDailyReportRequest request)
+    {
+        if (!Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out Guid userId))
+        {
+            return Unauthorized();
+        }
+
+        (Guid? actorId, string actorUsername) = CurrentActor();
+        string actorName = string.IsNullOrWhiteSpace(actorUsername)
+            ? (User.FindFirstValue("full_name") ?? "Employee")
+            : actorUsername;
+
+        (ProjectTask? task, string? error) = await projectStore.AddTaskDailyReportAsync(
+            id,
+            taskId,
+            userId,
+            actorName,
+            request,
+            actorId,
+            actorUsername);
+
+        if (error == "PROJECT_NOT_FOUND")
+        {
+            return NotFound(new { code = error, message = "Project not found." });
+        }
+
+        if (error == "TASK_NOT_FOUND")
+        {
+            return NotFound(new { code = error, message = "Task not found." });
+        }
+
+        if (error == "TASK_NOT_ASSIGNED")
+        {
+            return Forbid();
+        }
+
+        if (error == "INVALID_REPORT_SUMMARY")
+        {
+            return BadRequest(new
+            {
+                code = error,
+                message = "Report summary is required."
+            });
+        }
+
+        if (task is null)
+        {
+            return BadRequest(new
+            {
+                code = "TASK_REPORT_CREATE_FAILED",
+                message = "Could not save the daily report."
+            });
+        }
+
+        return Ok(ProjectTaskDto.FromTask(task));
+    }
+
     [HttpPatch("{id:guid}/tasks/{taskId:guid}/status")]
     [Authorize(Roles = UserRoles.Management)]
     public async Task<IActionResult> UpdateTaskStatus(

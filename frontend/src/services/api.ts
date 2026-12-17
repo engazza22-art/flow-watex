@@ -193,6 +193,22 @@ export function updateTaskStatusApi(
   })
 }
 
+export function addTaskDailyReportApi(
+  token: string,
+  projectId: string,
+  taskId: string,
+  payload: { reportDate?: string | null; completionPercent: number; summary: string },
+): Promise<ProjectTask> {
+  return requestJson<ProjectTask>(`/api/projects/${projectId}/tasks/${taskId}/reports`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  })
+}
+
 export function fetchMissionsApi(token: string): Promise<import('../types/auth').Mission[]> {
   return requestJson<import('../types/auth').Mission[]>('/api/missions', {
     headers: {

@@ -55,6 +55,24 @@ public sealed class ProjectTaskRecord
 
     public ProjectRecord? Project { get; set; }
     public List<ProjectTaskEmployeeRecord> Assignees { get; set; } = [];
+    public List<TaskDailyReportRecord> DailyReports { get; set; } = [];
+}
+
+/// <summary>
+/// Daily progress report submitted by an assignee for a project task.
+/// </summary>
+public sealed class TaskDailyReportRecord
+{
+    public Guid Id { get; set; }
+    public Guid TaskId { get; set; }
+    public Guid UserId { get; set; }
+    public string UserName { get; set; } = string.Empty;
+    public DateTime ReportDate { get; set; }
+    public int CompletionPercent { get; set; }
+    public string Summary { get; set; } = string.Empty;
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    public ProjectTaskRecord? Task { get; set; }
 }
 
 /// <summary>

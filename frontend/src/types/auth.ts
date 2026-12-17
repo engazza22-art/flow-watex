@@ -54,6 +54,17 @@ export interface TaskAssignee {
   department: string
 }
 
+export interface TaskDailyReport {
+  id: string
+  taskId: string
+  userId: string
+  userName: string
+  reportDate: string
+  completionPercent: number
+  summary: string
+  createdAtUtc: string
+}
+
 export interface ProjectTask {
   id: string
   title: string
@@ -65,6 +76,8 @@ export interface ProjectTask {
   startDate: string | null
   deliveryDate: string | null
   createdAtUtc: string
+  completionPercent: number
+  dailyReports: TaskDailyReport[]
 }
 
 export interface Project {

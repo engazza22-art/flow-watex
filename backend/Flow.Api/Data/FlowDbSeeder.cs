@@ -269,6 +269,27 @@ public static class FlowDbSeeder
                 CREATE INDEX [IX_Notifications_UserId_IsRead_CreatedAtUtc] ON [dbo].[Notifications]([UserId], [IsRead], [CreatedAtUtc]);
             END
             """);
+
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            IF OBJECT_ID(N'[dbo].[TaskDailyReports]', N'U') IS NULL
+            BEGIN
+                CREATE TABLE [dbo].[TaskDailyReports](
+                    [Id] uniqueidentifier NOT NULL,
+                    [TaskId] uniqueidentifier NOT NULL,
+                    [UserId] uniqueidentifier NOT NULL,
+                    [UserName] nvarchar(120) NOT NULL CONSTRAINT [DF_TaskDailyReports_UserName] DEFAULT(N''),
+                    [ReportDate] date NOT NULL,
+                    [CompletionPercent] int NOT NULL CONSTRAINT [DF_TaskDailyReports_CompletionPercent] DEFAULT(0),
+                    [Summary] nvarchar(1000) NOT NULL CONSTRAINT [DF_TaskDailyReports_Summary] DEFAULT(N''),
+                    [CreatedAtUtc] datetime2 NOT NULL CONSTRAINT [DF_TaskDailyReports_CreatedAtUtc] DEFAULT (SYSUTCDATETIME()),
+                    CONSTRAINT [PK_TaskDailyReports] PRIMARY KEY ([Id]),
+                    CONSTRAINT [FK_TaskDailyReports_ProjectTasks_TaskId] FOREIGN KEY ([TaskId]) REFERENCES [dbo].[ProjectTasks]([Id]) ON DELETE CASCADE
+                );
+                CREATE INDEX [IX_TaskDailyReports_TaskId] ON [dbo].[TaskDailyReports]([TaskId]);
+                CREATE INDEX [IX_TaskDailyReports_TaskId_UserId_ReportDate] ON [dbo].[TaskDailyReports]([TaskId], [UserId], [ReportDate]);
+            END
+            """);
     }
 
     private static List<UserAccount> CreateSeedUsers(PasswordHasher hasher)

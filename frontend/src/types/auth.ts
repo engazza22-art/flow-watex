@@ -3,7 +3,7 @@ export type JobTitle = 'Engineer' | 'Technician' | 'Worker' | 'Assistant'
 
 export type Language = 'ar' | 'en'
 
-export type AppRoute = 'home' | 'dashboard' | 'reports' | 'missions' | 'project-new'
+export type AppRoute = 'home' | 'dashboard' | 'reports' | 'missions' | 'employees' | 'project-new'
 
 export interface UserProfile {
   id: string

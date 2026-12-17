@@ -684,6 +684,11 @@ export function ReportsPage({
           <button type="button" className="ghost-btn" onClick={() => onNavigate('dashboard')}>
             {t.navDashboard}
           </button>
+          {isManagement && (
+            <button type="button" className="ghost-btn" onClick={() => onNavigate('employees')}>
+              {t.navEmployees}
+            </button>
+          )}
           <button type="button" className="ghost-btn" onClick={onToggleLang}>
             {t.switchLang}
           </button>

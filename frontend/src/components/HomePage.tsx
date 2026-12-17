@@ -34,6 +34,11 @@ export function HomePage({ lang, user, onToggleLang, onNavigate, onSignOut }: Ho
           <button type="button" className="ghost-btn" onClick={() => onNavigate('dashboard')}>
             {t.navDashboard}
           </button>
+          {user?.role === 'Management' && (
+            <button type="button" className="ghost-btn" onClick={() => onNavigate('employees')}>
+              {t.navEmployees}
+            </button>
+          )}
           <button type="button" className="ghost-btn" onClick={() => onNavigate('reports')}>
             {t.navReports}
           </button>

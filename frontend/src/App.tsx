@@ -3,6 +3,7 @@ import './App.css'
 import { CreateProjectPage } from './components/CreateProjectPage'
 import { Dashboard } from './components/Dashboard'
 import { EmployeePortal } from './components/EmployeePortal'
+import { EmployeesPage } from './components/EmployeesPage'
 import { HomePage } from './components/HomePage'
 import { LoginPage } from './components/LoginPage'
 import { MissionsPage } from './components/MissionsPage'
@@ -24,7 +25,15 @@ function readStoredLang(): Language {
 
 function readRoute(): AppRoute {
   const route = window.location.hash.replace(/^#\/?/, '')
-  if (route === 'dashboard' || route === 'reports' || route === 'missions' || route === 'project-new') return route
+  if (
+    route === 'dashboard' ||
+    route === 'reports' ||
+    route === 'missions' ||
+    route === 'employees' ||
+    route === 'project-new'
+  ) {
+    return route
+  }
   return 'home'
 }
 
@@ -154,6 +163,19 @@ export function App() {
   }
 
   if (token && user) {
+    if (route === 'employees' && user.role === 'Management') {
+      return (
+        <EmployeesPage
+          lang={lang}
+          token={token}
+          user={user}
+          onToggleLang={handleToggleLang}
+          onNavigate={navigate}
+          onSignOut={handleSignOut}
+        />
+      )
+    }
+
     if (route === 'project-new' && user.role === 'Management') {
       return (
         <CreateProjectPage

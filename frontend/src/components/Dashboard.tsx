@@ -538,6 +538,11 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
           <button type="button" className="ghost-btn" onClick={() => onNavigate('home')}>
             {t.navHome}
           </button>
+          {isManagement && (
+            <button type="button" className="ghost-btn" onClick={() => onNavigate('employees')}>
+              {t.navEmployees}
+            </button>
+          )}
           <button type="button" className="ghost-btn" onClick={() => onNavigate('missions')}>
             {t.navMissions}
           </button>

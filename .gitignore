@@ -4,6 +4,7 @@ obj/
 *.user
 *.suo
 .vs/
+backend/Flow.Api/App_Data/
 
 # Node / React
 node_modules/

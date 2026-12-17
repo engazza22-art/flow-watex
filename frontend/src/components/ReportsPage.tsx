@@ -208,17 +208,41 @@ export function ReportsPage({
   )
 
   // Employee report data
-  const myTasksByProject = useMemo(() => {
-    if (!user) return [] as Array<{ project: Project; tasks: ProjectTask[] }>
-    return projects.map((project) => ({
-      project,
-      tasks: project.tasks.filter(
-        (task) =>
-          task.employeeId === user.id ||
-          (task.assignees ?? []).some((assignee) => assignee.id === user.id),
-      ),
-    }))
-  }, [projects, user])
+  interface EmployeeProjectView {
+    project: Project
+    tasks: ProjectTask[]
+    currentCount: number
+  }
+
+  const myTasksByProject = useMemo<EmployeeProjectView[]>(() => {
+    if (!user) return []
+    return projects
+      .map((project) => {
+        const tasks = project.tasks.filter(
+          (task) =>
+            task.employeeId === user.id ||
+            (task.assignees ?? []).some((assignee) => assignee.id === user.id),
+        )
+        return {
+          project,
+          tasks,
+          currentCount: tasks.filter((task) => task.status === 'InProgress').length,
+        }
+      })
+      .sort((a, b) => {
+        const aHasTasks = a.tasks.length > 0
+        const bHasTasks = b.tasks.length > 0
+        if (aHasTasks !== bHasTasks) return aHasTasks ? -1 : 1
+
+        const aHasCurrent = a.currentCount > 0
+        const bHasCurrent = b.currentCount > 0
+        if (aHasCurrent !== bHasCurrent) return aHasCurrent ? -1 : 1
+        if (a.currentCount !== b.currentCount) return b.currentCount - a.currentCount
+        if (a.tasks.length !== b.tasks.length) return b.tasks.length - a.tasks.length
+
+        return a.project.name.localeCompare(b.project.name, lang === 'ar' ? 'ar' : 'en')
+      })
+  }, [lang, projects, user])
 
   const allMyTasks = useMemo(
     () => myTasksByProject.flatMap((row) => row.tasks),

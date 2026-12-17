@@ -335,14 +335,6 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
     })
   }, [roleFilter, searchQuery, users])
 
-  const stats = useMemo(() => {
-    const total = users.length
-    const management = users.filter((u) => u.role === 'Management').length
-    const employees = users.filter((u) => u.role === 'Employee').length
-    const activeCount = users.filter((u) => u.isActive).length
-    return { total, management, employees, activeCount }
-  }, [users])
-
   const projectStats = useMemo(() => {
     const total = projects.length
     const inProgress = projects.filter((p) => p.status === 'InProgress').length
@@ -578,26 +570,6 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
           </section>
         ) : (
           <>
-            {/* Management KPIs */}
-            <section className="stats-grid">
-              <article className="stat-card">
-                <span>{d.statsTotal}</span>
-                <strong>{stats.total}</strong>
-              </article>
-              <article className="stat-card">
-                <span>{d.statsManagement}</span>
-                <strong>{stats.management}</strong>
-              </article>
-              <article className="stat-card">
-                <span>{d.statsEmployees}</span>
-                <strong>{stats.employees}</strong>
-              </article>
-              <article className="stat-card">
-                <span>{d.statsActive}</span>
-                <strong>{stats.activeCount}</strong>
-              </article>
-            </section>
-
             {/* Projects Panel */}
             <section className="users-panel projects-panel">
               <div className="panel-header">

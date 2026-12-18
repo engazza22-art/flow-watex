@@ -1,3 +1,4 @@
+import { AppTopbar } from './AppTopbar'
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { translations, translateError } from '../i18n/translations'
 import {
@@ -23,7 +24,6 @@ import type {
   UserRole,
 } from '../types/auth'
 
-const PROJECT_STATUS_OPTIONS: ProjectStatus[] = ['New', 'InProgress', 'Completed', 'OnHold']
 const JOB_TITLE_OPTIONS: JobTitle[] = ['Engineer', 'Technician', 'Worker', 'Assistant']
 const TASK_STATUS_OPTIONS: TaskStatus[] = ['Todo', 'InProgress', 'Done']
 
@@ -55,8 +55,7 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
   const [projectsError, setProjectsError] = useState<string | null>(null)
   const [projectFeedback] = useState<string | null>(null)
   const [projectSearch, setProjectSearch] = useState('')
-  const [projectStatusFilter, setProjectStatusFilter] = useState<'All' | ProjectStatus>('All')
-
+  const [projectView, setProjectView] = useState<'current' | 'completed'>('current')
 
   // Project details & tasks state
   const [openProjectId, setOpenProjectId] = useState<string | null>(null)
@@ -71,6 +70,7 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
   const [taskError, setTaskError] = useState<string | null>(null)
   const [taskFeedback, setTaskFeedback] = useState<string | null>(null)
   const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null)
+  const [taskView, setTaskView] = useState<'current' | 'completed'>('current')
 
   // Add employees to an existing project
   const [showAddEmployees, setShowAddEmployees] = useState(false)
@@ -135,6 +135,7 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
     setNewProjectEmployeeIds([])
     setAddEmployeesError(null)
     setAddEmployeesFeedback(null)
+    setTaskView('current')
   }
 
   const closeProjectDetails = () => {
@@ -147,6 +148,7 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
     setNewProjectEmployeeIds([])
     setAddEmployeesError(null)
     setAddEmployeesFeedback(null)
+    setTaskView('current')
   }
 
   const resetAddEmployeesForm = () => {
@@ -346,7 +348,8 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
   const filteredProjects = useMemo(() => {
     const q = projectSearch.trim().toLowerCase()
     return projects.filter((p) => {
-      if (projectStatusFilter !== 'All' && p.status !== projectStatusFilter) return false
+      const isCompleted = p.status === 'Completed'
+      if (projectView === 'completed' ? !isCompleted : isCompleted) return false
       if (!q) return true
       return (
         p.name.toLowerCase().includes(q) ||
@@ -356,7 +359,7 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
         p.employees.some((e) => e.fullName.toLowerCase().includes(q))
       )
     })
-  }, [projectSearch, projectStatusFilter, projects])
+  }, [projectSearch, projectView, projects])
 
 
   const resetTaskForm = () => {
@@ -521,42 +524,14 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
 
   return (
     <div className="dash-shell">
-      <header className="dash-topbar">
-        <div className="brand-mark">
-          <span className="brand-dot" aria-hidden="true" />
-          <span className="brand-name">{t.brandName}</span>
-          <span className={`role-badge ${user.role.toLowerCase()}`}>{t.roles[user.role]}</span>
-        </div>
-
-        <div className="topbar-actions">
-          <div className="user-chip">
-            <span className="user-chip-name">{user.fullName}</span>
-            <span className="user-chip-sub" dir="ltr">
-              @{user.username}
-            </span>
-          </div>
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('home')}>
-            {t.navHome}
-          </button>
-          {isManagement && (
-            <button type="button" className="ghost-btn" onClick={() => onNavigate('employees')}>
-              {t.navEmployees}
-            </button>
-          )}
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('missions')}>
-            {t.navMissions}
-          </button>
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('reports')}>
-            {t.navReports}
-          </button>
-          <button type="button" className="ghost-btn" onClick={onToggleLang}>
-            {t.switchLang}
-          </button>
-          <button type="button" className="logout-btn" onClick={onSignOut}>
-            {d.signOut}
-          </button>
-        </div>
-      </header>
+      <AppTopbar
+        lang={lang}
+        token={token}
+        user={user}
+        onToggleLang={onToggleLang}
+        onNavigate={onNavigate}
+        onSignOut={onSignOut}
+      />
 
       <main className="dash-main">
         {!isManagement ? (
@@ -617,21 +592,18 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                 <div className="filter-pills">
                   <button
                     type="button"
-                    className={`filter-pill ${projectStatusFilter === 'All' ? 'active' : ''}`}
-                    onClick={() => setProjectStatusFilter('All')}
+                    className={`filter-pill ${projectView === 'current' ? 'active' : ''}`}
+                    onClick={() => setProjectView('current')}
                   >
-                    {d.projectFilterAll}
+                    {d.projectViewCurrent}
                   </button>
-                  {PROJECT_STATUS_OPTIONS.map((status) => (
-                    <button
-                      key={status}
-                      type="button"
-                      className={`filter-pill ${projectStatusFilter === status ? 'active' : ''}`}
-                      onClick={() => setProjectStatusFilter(status)}
-                    >
-                      {projectStatusLabel(status)}
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    className={`filter-pill ${projectView === 'completed' ? 'active' : ''}`}
+                    onClick={() => setProjectView('completed')}
+                  >
+                    {d.projectViewCompleted}
+                  </button>
                 </div>
               </div>
 
@@ -640,7 +612,7 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                 <div className="alert-error">
                   <span>{projectsError}</span>
                   <button type="button" className="alert-action" onClick={loadProjects}>
-                    ↻
+                    â†»
                   </button>
                 </div>
               )}
@@ -665,7 +637,7 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                       <div className="project-meta">
                         <div className="project-meta-item">
                           <span>{d.projectDept}</span>
-                          <strong>{project.department || '—'}</strong>
+                          <strong>{project.department || 'â€”'}</strong>
                         </div>
                         <div className="project-meta-item">
                           <span>{d.projectLocation}</span>
@@ -700,7 +672,7 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                       </div>
                       <footer className="project-footer">
                         <span>
-                          {d.projectAddedBy} {project.createdByName || '—'}
+                          {d.projectAddedBy} {project.createdByName || 'â€”'}
                         </span>
                         <div className="project-footer-end">
                           <span>
@@ -771,7 +743,7 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                 <div className="alert-error">
                   <span>{usersError}</span>
                   <button type="button" className="alert-action" onClick={loadUsers}>
-                    ↻
+                    â†»
                   </button>
                 </div>
               )}
@@ -800,7 +772,7 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                     ) : filteredUsers.length === 0 ? (
                       <tr>
                         <td colSpan={8} className="table-empty">
-                          —
+                          â€”
                         </td>
                       </tr>
                     ) : (
@@ -905,7 +877,7 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
             <div className="project-detail-meta">
               <div className="project-meta-item">
                 <span>{d.projectDept}</span>
-                <strong>{openProject.department || '—'}</strong>
+                <strong>{openProject.department || 'â€”'}</strong>
               </div>
               <div className="project-meta-item">
                 <span>{d.projectLocation}</span>
@@ -958,7 +930,7 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                         <span className="employee-option-info">
                           <span>{employee.fullName}</span>
                           <small>
-                            {employee.department} · {jobTitleLabel(employee.jobTitle)}
+                            {employee.department} Â· {jobTitleLabel(employee.jobTitle)}
                           </small>
                         </span>
                       </label>
@@ -986,9 +958,27 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                 <h4>{d.projectTasksTitle}</h4>
                 <p>{d.projectTasksSubtitle}</p>
               </div>
-              <span className="task-total-badge">
-                {openProject.tasks.length} {d.taskCount}
-              </span>
+              <div className="tasks-section-actions">
+                <div className="filter-pills">
+                  <button
+                    type="button"
+                    className={`filter-pill ${taskView === 'current' ? 'active' : ''}`}
+                    onClick={() => setTaskView('current')}
+                  >
+                    {d.projectViewCurrent}
+                  </button>
+                  <button
+                    type="button"
+                    className={`filter-pill ${taskView === 'completed' ? 'active' : ''}`}
+                    onClick={() => setTaskView('completed')}
+                  >
+                    {d.projectViewCompleted}
+                  </button>
+                </div>
+                <span className="task-total-badge">
+                  {openProject.tasks.length} {d.taskCount}
+                </span>
+              </div>
             </div>
 
             {taskError && <div className="alert-error">{taskError}</div>}
@@ -999,10 +989,13 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                 <div className="projects-empty">{d.projectNoEmployees}</div>
               ) : (
                 openProject.employees.map((employee) => {
-                  const employeeTasks = openProject.tasks.filter(
+                  const employeeAllTasks = openProject.tasks.filter(
                     (task) =>
                       task.employeeId === employee.id ||
                       (task.assignees ?? []).some((a) => a.id === employee.id),
+                  )
+                  const employeeTasks = employeeAllTasks.filter((task) =>
+                    taskView === 'completed' ? task.status === 'Done' : task.status !== 'Done',
                   )
                   const isFormOpen = taskEmployeeId === employee.id
 
@@ -1038,7 +1031,7 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                       </div>
 
                       {employeeTasks.length === 0 ? (
-                        <p className="employee-task-empty">{d.taskNoTasks}</p>
+                        <p className="employee-task-empty">{taskView === 'completed' ? ((d as Record<string, string>).noCompletedTasks ?? d.taskNoTasks) : d.taskNoTasks}</p>
                       ) : (
                         <ul className="task-list">
                           {employeeTasks.map((task) => (
@@ -1048,7 +1041,7 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                                 {task.description && <p>{task.description}</p>}
                                 {(task.startDate || task.deliveryDate) && (
                                   <span className="task-dates">
-                                    {formatDate(task.startDate)} → {formatDate(task.deliveryDate)}
+                                    {formatDate(task.startDate)} â†’ {formatDate(task.deliveryDate)}
                                   </span>
                                 )}
                                 {task.assignees && task.assignees.length > 1 && (

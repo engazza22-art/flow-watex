@@ -1,3 +1,4 @@
+import { AppTopbar } from './AppTopbar'
 ﻿import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { translations, translateError } from '../i18n/translations'
 import { ApiError, createProjectApi, fetchUsersApi } from '../services/api'
@@ -183,34 +184,14 @@ export function CreateProjectPage({
 
   return (
     <div className="dash-shell">
-      <header className="dash-topbar">
-        <div className="brand-mark">
-          <span className="brand-dot" aria-hidden="true" />
-          <span className="brand-name">{t.brandName}</span>
-          <span className="role-badge management">{t.roles.Management}</span>
-        </div>
-        <div className="topbar-actions">
-          <div className="user-chip">
-            <span className="user-chip-name">{user.fullName}</span>
-            <span className="user-chip-sub" dir="ltr">@{user.username}</span>
-          </div>
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('home')}>
-            {t.navHome}
-          </button>
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('dashboard')}>
-            {t.navDashboard}
-          </button>
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('employees')}>
-            {t.navEmployees}
-          </button>
-          <button type="button" className="ghost-btn" onClick={onToggleLang}>
-            {t.switchLang}
-          </button>
-          <button type="button" className="logout-btn" onClick={onSignOut}>
-            {d.signOut}
-          </button>
-        </div>
-      </header>
+      <AppTopbar
+        lang={lang}
+        token={token}
+        user={user}
+        onToggleLang={onToggleLang}
+        onNavigate={onNavigate}
+        onSignOut={onSignOut}
+      />
 
       <main className="dash-main">
         <section className="page-header-row">

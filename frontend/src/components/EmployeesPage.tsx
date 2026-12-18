@@ -1,3 +1,4 @@
+import { AppTopbar } from './AppTopbar'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { translateError, translations } from '../i18n/translations'
 import { ApiError, fetchProjectsApi, fetchUsersApi } from '../services/api'
@@ -63,6 +64,7 @@ export function EmployeesPage({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('All')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -184,42 +186,18 @@ export function EmployeesPage({
     })
   }, [rows, search, statusFilter])
 
+  const selectedRow = rows.find((row) => row.user.id === selectedEmployeeId) ?? null
+
   return (
     <div className="dash-shell home-shell employees-shell">
-      <header className="dash-topbar">
-        <div className="brand-mark">
-          <span className="brand-dot" aria-hidden="true" />
-          <span className="brand-name">{t.brandName}</span>
-          <span className="brand-sub">{t.navEmployees}</span>
-        </div>
-
-        <div className="topbar-actions">
-          <div className="user-chip">
-            <span className="user-chip-name">{user.fullName}</span>
-            <span className="user-chip-sub" dir="ltr">
-              @{user.username}
-            </span>
-          </div>
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('home')}>
-            {t.navHome}
-          </button>
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('dashboard')}>
-            {t.navDashboard}
-          </button>
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('reports')}>
-            {t.navReports}
-          </button>
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('missions')}>
-            {t.navMissions}
-          </button>
-          <button type="button" className="ghost-btn" onClick={onToggleLang}>
-            {t.switchLang}
-          </button>
-          <button type="button" className="logout-btn" onClick={onSignOut}>
-            {t.home.signOut}
-          </button>
-        </div>
-      </header>
+      <AppTopbar
+        lang={lang}
+        token={token}
+        user={user}
+        onToggleLang={onToggleLang}
+        onNavigate={onNavigate}
+        onSignOut={onSignOut}
+      />
 
       <main className="dash-main home-main">
         <section className="home-hero reports-hero">
@@ -295,7 +273,12 @@ export function EmployeesPage({
                 {filteredRows.map((row) => {
                   const rating = row.rating
                   return (
-                    <article className="employee-rating-card" key={row.user.id}>
+                    <button
+                      type="button"
+                      className="employee-rating-card"
+                      key={row.user.id}
+                      onClick={() => setSelectedEmployeeId(row.user.id)}
+                    >
                       <span
                         className={`emp-rating-bar ${rating}`}
                         title={ratingLabel(rating)}
@@ -319,57 +302,18 @@ export function EmployeesPage({
                           <span>{jobTitleLabel(row.user.jobTitle)}</span>
                           <span>{row.user.department || '-'}</span>
                         </div>
+                      </div>
 
-                        <div className="employee-rating-stats">
-                          <span>
-                            {e.projectsCount}: {row.projects.length}
-                          </span>
-                          <span>
-                            {e.tasksCount}: {row.tasks.length}
-                          </span>
-                          <span>
-                            {e.doneCount}: {row.doneTasks}
-                          </span>
-                        </div>
-
-                        <div className="employee-task-reports">
-                          <h4>{e.dailyReportsTitle}</h4>
-                          {row.taskRows.length === 0 ? (
-                            <p className="employee-task-empty">{e.noTasks}</p>
-                          ) : (
-                            <ul>
-                              {row.taskRows.map(({ task, project, latestReport }) => (
-                                <li key={task.id}>
-                                  <div className="employee-task-report-head">
-                                    <strong>{task.title}</strong>
-                                    <span className="employee-task-progress">
-                                      {Math.min(100, Math.max(0, task.completionPercent ?? 0))}%
-                                    </span>
-                                  </div>
-                                  <span className="employee-task-project">{project.name}</span>
-                                  <div className="employee-report-track">
-                                    <i
-                                      style={{
-                                        width: `${Math.min(100, Math.max(0, task.completionPercent ?? 0))}%`,
-                                      }}
-                                    />
-                                  </div>
-                                  {latestReport ? (
-                                    <div className="employee-latest-report">
-                                      <span>
-                                        {e.latestReport}: {formatDate(latestReport.reportDate)} ·{' '}
-                                        {latestReport.completionPercent}%
-                                      </span>
-                                      <p>{latestReport.summary}</p>
-                                    </div>
-                                  ) : (
-                                    <span className="employee-no-report">{e.noDailyReport}</span>
-                                  )}
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </div>
+                      <div className="employee-rating-stats">
+                        <span>
+                          {e.projectsCount}: {row.projects.length}
+                        </span>
+                        <span>
+                          {e.tasksCount}: {row.tasks.length}
+                        </span>
+                        <span>
+                          {e.doneCount}: {row.doneTasks}
+                        </span>
                       </div>
 
                       <div className="employee-rating-score">
@@ -377,7 +321,7 @@ export function EmployeesPage({
                         <strong>{Math.round(row.completionPct)}%</strong>
                         <small>{e.completion}</small>
                       </div>
-                    </article>
+                    </button>
                   )
                 })}
               </div>
@@ -385,6 +329,103 @@ export function EmployeesPage({
           </section>
         )}
       </main>
+
+      {selectedRow && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <div className="modal-card employee-detail-modal">
+            <div className="employee-detail-head">
+              <div>
+                <p className="welcome-eyebrow">{e.listTitle}</p>
+                <h3>{selectedRow.user.fullName}</h3>
+                <span className="employee-username" dir="ltr">
+                  @{selectedRow.user.username}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => setSelectedEmployeeId(null)}
+              >
+                {t.dashboard.closeProject}
+              </button>
+            </div>
+
+            <div className="employee-detail-meta">
+              <div className="project-meta-item">
+                <span>{t.dashboard.modalJobTitle}</span>
+                <strong>{jobTitleLabel(selectedRow.user.jobTitle)}</strong>
+              </div>
+              <div className="project-meta-item">
+                <span>{t.dashboard.modalDepartment}</span>
+                <strong>{selectedRow.user.department || '-'}</strong>
+              </div>
+              <div className="project-meta-item">
+                <span>{t.dashboard.colStatus}</span>
+                <strong>
+                  {selectedRow.user.isActive ? e.statusActive : e.statusInactive}
+                </strong>
+              </div>
+              <div className="project-meta-item">
+                <span>{e.completion}</span>
+                <strong>
+                  {Math.round(selectedRow.completionPct)}% · {ratingLabel(selectedRow.rating)}
+                </strong>
+              </div>
+            </div>
+
+            <div className="employee-rating-stats">
+              <span>
+                {e.projectsCount}: {selectedRow.projects.length}
+              </span>
+              <span>
+                {e.tasksCount}: {selectedRow.tasks.length}
+              </span>
+              <span>
+                {e.doneCount}: {selectedRow.doneTasks}
+              </span>
+            </div>
+
+            <div className="employee-task-reports">
+              <h4>{e.dailyReportsTitle}</h4>
+              {selectedRow.taskRows.length === 0 ? (
+                <p className="employee-task-empty">{e.noTasks}</p>
+              ) : (
+                <ul>
+                  {selectedRow.taskRows.map(({ task, project, latestReport }) => (
+                    <li key={task.id}>
+                      <div className="employee-task-report-head">
+                        <strong>{task.title}</strong>
+                        <span className="employee-task-progress">
+                          {Math.min(100, Math.max(0, task.completionPercent ?? 0))}%
+                        </span>
+                      </div>
+                      <span className="employee-task-project">{project.name}</span>
+                      <div className="employee-report-track">
+                        <i
+                          style={{
+                            width: `${Math.min(100, Math.max(0, task.completionPercent ?? 0))}%`,
+                          }}
+                        />
+                      </div>
+                      {latestReport ? (
+                        <div className="employee-latest-report">
+                          <span>
+                            {e.latestReport}: {formatDate(latestReport.reportDate)} ·{' '}
+                            {latestReport.completionPercent}%
+                          </span>
+                          <p>{latestReport.summary}</p>
+                        </div>
+                      ) : (
+                        <span className="employee-no-report">{e.noDailyReport}</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -1,3 +1,4 @@
+import { AppTopbar } from './AppTopbar'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { translateError, translations } from '../i18n/translations'
 import {
@@ -795,43 +796,14 @@ export function MissionsPage({
 
   return (
     <div className="dash-shell home-shell missions-shell">
-      <header className="dash-topbar">
-        <div className="brand-mark">
-          <span className="brand-dot" aria-hidden="true" />
-          <span className="brand-name">{t.brandName}</span>
-          <span className="brand-sub">{t.navMissions}</span>
-        </div>
-
-        <div className="topbar-actions">
-          {user && (
-            <div className="user-chip">
-              <span className="user-chip-name">{user.fullName}</span>
-              <span className="user-chip-sub" dir="ltr">
-                @{user.username}
-              </span>
-            </div>
-          )}
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('home')}>
-            {t.navHome}
-          </button>
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('dashboard')}>
-            {t.navDashboard}
-          </button>
-          {isManagement && (
-            <button type="button" className="ghost-btn" onClick={() => onNavigate('employees')}>
-              {t.navEmployees}
-            </button>
-          )}
-          <button type="button" className="ghost-btn" onClick={onToggleLang}>
-            {t.switchLang}
-          </button>
-          {user && (
-            <button type="button" className="logout-btn" onClick={onSignOut}>
-              {t.home.signOut}
-            </button>
-          )}
-        </div>
-      </header>
+      <AppTopbar
+        lang={lang}
+        token={token}
+        user={user}
+        onToggleLang={onToggleLang}
+        onNavigate={onNavigate}
+        onSignOut={onSignOut}
+      />
 
       <main className="dash-main home-main">
         <section className="home-hero missions-hero">

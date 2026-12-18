@@ -128,6 +128,7 @@ export function App() {
     return (
       <HomePage
         lang={lang}
+        token={token}
         user={user}
         onToggleLang={handleToggleLang}
         onNavigate={navigate}

@@ -1,3 +1,4 @@
+import { AppTopbar } from './AppTopbar'
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { translateError, translations } from '../i18n/translations'
 import { ApiError, fetchProjectsApi } from '../services/api'
@@ -96,6 +97,17 @@ export function ReportsPage({
   const [projects, setProjects] = useState<Project[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  type ReportTab = 'overview' | 'projects' | 'employees' | 'daily'
+  type ReportDetail =
+    | { kind: 'project'; id: string }
+    | { kind: 'employee'; id: string }
+    | { kind: 'myProject'; id: string }
+    | null
+
+  const [managementTab, setManagementTab] = useState<ReportTab>('overview')
+  const [employeeTab, setEmployeeTab] = useState<'overview' | 'projects'>('overview')
+  const [detail, setDetail] = useState<ReportDetail>(null)
 
   const load = useCallback(async () => {
     if (!token) return
@@ -356,6 +368,30 @@ export function ReportsPage({
     return Array.from(grouped, ([date, entries]) => ({ date, entries }))
   }, [lang, projects])
 
+  const selectedProjectRow =
+    detail?.kind === 'project'
+      ? managementRows.find((row) => row.project.id === detail.id) ?? null
+      : null
+  const selectedEmployeeRow =
+    detail?.kind === 'employee'
+      ? employeeRows.find((row) => row.member.id === detail.id) ?? null
+      : null
+  const selectedMyProjectRow =
+    detail?.kind === 'myProject'
+      ? myTasksByProject.find((row) => row.project.id === detail.id) ?? null
+      : null
+
+  const leaderboardRows = useMemo(
+    () =>
+      [...employeeRows].sort(
+        (a, b) =>
+          b.stats.completionPct - a.stats.completionPct ||
+          b.stats.done - a.stats.done ||
+          a.member.fullName.localeCompare(b.member.fullName, lang === 'ar' ? 'ar' : 'en'),
+      ),
+    [employeeRows, lang],
+  )
+
   const managementKpis = useMemo(() => {
     const stats = calculateTaskStats(projects.flatMap((project) => project.tasks))
     return {
@@ -367,158 +403,450 @@ export function ReportsPage({
     }
   }, [employeeRows.length, projects])
 
+  const renderTabs = (
+    tabs: { key: string; label: string }[],
+    active: string,
+    onChange: (key: string) => void,
+  ) => (
+    <div className="reports-tabs" role="tablist">
+      {tabs.map((tab) => (
+        <button
+          key={tab.key}
+          type="button"
+          role="tab"
+          aria-selected={active === tab.key}
+          className={`reports-tab ${active === tab.key ? 'active' : ''}`}
+          onClick={() => onChange(tab.key)}
+        >
+          {tab.label}
+        </button>
+      ))}
+    </div>
+  )
+
+  const renderKpiGrid = (
+    items: { label: string; value: string | number; modifier?: string }[],
+  ) => (
+    <section className="reports-kpi-grid">
+      {items.map((item, index) => (
+        <div className={`reports-kpi-card ${item.modifier ?? ''}`} key={index}>
+          <span className="reports-kpi-label">{item.label}</span>
+          <strong className="reports-kpi-value">{item.value}</strong>
+        </div>
+      ))}
+    </section>
+  )
+
+  const renderPerformance = (stats: TaskStats, title: string, subtitle: string) => (
+    <section className="users-panel reports-performance-panel">
+      <div className="panel-header">
+        <div>
+          <h2>{title}</h2>
+          <p>{subtitle}</p>
+        </div>
+        <span className="reports-count-badge">{r.chartBreakdown}</span>
+      </div>
+      {stats.total === 0 ? (
+        <div className="reports-empty reports-empty-compact">
+          <p>{r.noTasksForChart}</p>
+        </div>
+      ) : (
+        <div className="reports-performance-body">
+          <div
+            className="reports-donut completion-only"
+            style={{ '--done-pct': `${stats.completionPct}%` } as CSSProperties}
+          >
+            <div className="reports-donut-inner">
+              <strong>{Math.round(stats.completionPct)}%</strong>
+              <span>{r.completionRate}</span>
+            </div>
+          </div>
+          <div className="reports-performance-legend">
+            <div className="reports-legend-row completed">
+              <span className="reports-legend-dot" />
+              <span className="reports-legend-label">{r.reportedCompletion}</span>
+              <strong>{Math.round(stats.completionPct)}%</strong>
+              <small>{r.dailyReportBasis}</small>
+            </div>
+            <div className="reports-legend-row remaining">
+              <span className="reports-legend-dot" />
+              <span className="reports-legend-label">{r.remainingCompletion}</span>
+              <strong>{Math.round(100 - stats.completionPct)}%</strong>
+              <small>{r.remainingLabel}</small>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  )
+
+  const renderProjectCard = (row: ProjectReportRow) => (
+    <button
+      type="button"
+      className="reports-compact-card reports-project-card"
+      key={row.project.id}
+      onClick={() => setDetail({ kind: 'project', id: row.project.id })}
+    >
+      <div className="reports-project-top">
+        <div className="reports-project-identity">
+          <h3>{row.project.name}</h3>
+          <p className="reports-project-meta">
+            {row.project.location || '?'}
+            {row.project.department ? ` ? ${row.project.department}` : ''}
+          </p>
+        </div>
+        <div
+          className="reports-project-ring"
+          style={{ '--ring-pct': `${clampPercent(row.stats.completionPct)}%` } as CSSProperties}
+          aria-label={`${Math.round(row.stats.completionPct)}% ${r.completionRate}`}
+        >
+          <div className="reports-project-ring-inner">
+            <strong>{Math.round(row.stats.completionPct)}%</strong>
+            <span>{r.completionRate}</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="reports-project-badges">
+        <span className={`status-badge status-${row.project.status.toLowerCase()}`}>
+          {projectStatusLabel(row.project.status)}
+        </span>
+        <span className="reports-count-badge">
+          {row.stats.total} {d.taskCount}
+        </span>
+        <span className="reports-count-badge">
+          {row.employees.length} {r.employeeCount}
+        </span>
+        <span className="reports-view-details">{r.viewDetails}</span>
+      </div>
+
+      {renderStatsPills(row.stats)}
+    </button>
+  )
+
+  const renderMyProjectCard = (row: EmployeeProjectView) => {
+    const stats = calculateTaskStats(row.tasks)
+    const groups = groupedTasks(row.tasks)
+    return (
+      <button
+        type="button"
+        className="reports-compact-card reports-project-card"
+        key={row.project.id}
+        onClick={() => setDetail({ kind: 'myProject', id: row.project.id })}
+      >
+        <div className="reports-project-top">
+          <div className="reports-project-identity">
+            <h3>{row.project.name}</h3>
+            <p className="reports-project-meta">
+              {row.project.location || '?'}
+              {row.project.department ? ` ? ${row.project.department}` : ''}
+            </p>
+          </div>
+          <div
+            className="reports-project-ring"
+            style={{ '--ring-pct': `${clampPercent(stats.completionPct)}%` } as CSSProperties}
+            aria-label={`${Math.round(stats.completionPct)}% ${r.completionRate}`}
+          >
+            <div className="reports-project-ring-inner">
+              <strong>{Math.round(stats.completionPct)}%</strong>
+              <span>{r.completionRate}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="reports-project-badges">
+          <span className={`status-badge status-${row.project.status.toLowerCase()}`}>
+            {projectStatusLabel(row.project.status)}
+          </span>
+          <span className="reports-count-badge">
+            {row.tasks.length} {d.taskCount}
+          </span>
+          <span className="reports-view-details">{r.viewDetails}</span>
+        </div>
+
+        <div className="reports-task-summary">
+          <span className="reports-task-pill current">
+            {r.currentTasks}: {groups.current.length}
+          </span>
+          <span className="reports-task-pill pending">
+            {r.pendingTasks}: {groups.pending.length}
+          </span>
+          <span className="reports-task-pill completed">
+            {r.completedTasks}: {groups.completed.length}
+          </span>
+        </div>
+      </button>
+    )
+  }
+
+  const renderLeaderCard = (row: EmployeeReportRow, index: number) => (
+    <button
+      type="button"
+      className={`reports-leader-card ${index < 3 ? `top-${index + 1}` : ''}`}
+      key={row.member.id}
+      onClick={() => setDetail({ kind: 'employee', id: row.member.id })}
+    >
+      <span className={`reports-rank-badge ${index < 3 ? `rank-${index + 1}` : ''}`}>
+        {index + 1}
+      </span>
+      <div className="reports-leader-main">
+        <strong>{row.member.fullName}</strong>
+        <small>{row.member.department || '?'}</small>
+        {renderProgress(row.stats.completionPct, 'compact')}
+      </div>
+      <div className="reports-leader-score">
+        <strong>{Math.round(row.stats.completionPct)}%</strong>
+        <small>
+          {row.stats.done}/{row.stats.total} {d.taskCount}
+        </small>
+      </div>
+    </button>
+  )
+
+  const renderProjectDetailModal = (row: ProjectReportRow) => (
+    <div className="modal-backdrop" role="dialog" aria-modal="true">
+      <div className="modal-card reports-detail-modal">
+        <div className="reports-detail-head">
+          <div>
+            <p className="welcome-eyebrow">{r.projectDetails}</p>
+            <h3>{row.project.name}</h3>
+            <p className="reports-project-meta">
+              {row.project.location || '?'}
+              {row.project.department ? ` ? ${row.project.department}` : ''}
+            </p>
+          </div>
+          <button type="button" className="ghost-btn" onClick={() => setDetail(null)}>
+            {r.closeDetails}
+          </button>
+        </div>
+
+        <div className="reports-detail-meta">
+          <div className="project-meta-item">
+            <span>{d.projectLocation}</span>
+            <strong>{row.project.location || '?'}</strong>
+          </div>
+          <div className="project-meta-item">
+            <span>{d.department}</span>
+            <strong>{row.project.department || '?'}</strong>
+          </div>
+          <div className="project-meta-item">
+            <span>{d.tasksTotal}</span>
+            <strong>{row.stats.total}</strong>
+          </div>
+          <div className="project-meta-item">
+            <span>{r.employeeCount}</span>
+            <strong>{row.employees.length}</strong>
+          </div>
+          <div className="project-meta-item">
+            <span>{r.completionRate}</span>
+            <strong>{Math.round(row.stats.completionPct)}%</strong>
+          </div>
+        </div>
+
+        {renderProgress(row.stats.completionPct)}
+        {renderStatsPills(row.stats)}
+
+        <h4 className="reports-detail-subtitle">{r.assignedEmployees}</h4>
+        {row.employees.length === 0 ? (
+          <p className="reports-no-tasks">{r.noEmployees}</p>
+        ) : (
+          <div className="reports-employee-strip">
+            {row.employees.map((employeeRow) => (
+              <div className="reports-employee-chip" key={employeeRow.member.id}>
+                <span>{employeeRow.member.fullName}</span>
+                <small>
+                  {employeeRow.stats.done}/{employeeRow.stats.total} ?{' '}
+                  {Math.round(employeeRow.stats.completionPct)}%
+                </small>
+                {renderProgress(employeeRow.stats.completionPct, 'micro')}
+              </div>
+            ))}
+          </div>
+        )}
+
+        <h4 className="reports-detail-subtitle">{r.projectsSectionTitle}</h4>
+        {row.tasks.length === 0 ? (
+          <p className="reports-no-tasks">{r.noTasks}</p>
+        ) : (
+          renderTaskList(row.tasks, true)
+        )}
+      </div>
+    </div>
+  )
+
+  const renderEmployeeDetailModal = (row: EmployeeReportRow) => (
+    <div className="modal-backdrop" role="dialog" aria-modal="true">
+      <div className="modal-card reports-detail-modal">
+        <div className="reports-detail-head">
+          <div>
+            <p className="welcome-eyebrow">{r.employeeDetails}</p>
+            <h3>{row.member.fullName}</h3>
+            <p className="reports-project-meta">{row.member.department || '?'}</p>
+          </div>
+          <button type="button" className="ghost-btn" onClick={() => setDetail(null)}>
+            {r.closeDetails}
+          </button>
+        </div>
+
+        <div className="reports-detail-meta">
+          <div className="project-meta-item">
+            <span>{d.tasksTotal}</span>
+            <strong>{row.stats.total}</strong>
+          </div>
+          <div className="project-meta-item">
+            <span>{r.completedTasks}</span>
+            <strong>{row.stats.done}</strong>
+          </div>
+          <div className="project-meta-item">
+            <span>{r.tabProjects}</span>
+            <strong>{row.projects.length}</strong>
+          </div>
+          <div className="project-meta-item">
+            <span>{r.completionRate}</span>
+            <strong>{Math.round(row.stats.completionPct)}%</strong>
+          </div>
+        </div>
+
+        {renderProgress(row.stats.completionPct)}
+        {renderStatsPills(row.stats)}
+
+        <h4 className="reports-detail-subtitle">{r.employeeReportSubtitle}</h4>
+        <div className="reports-employee-projects">
+          {row.projects.map((projectRow) => (
+            <div className="reports-employee-project" key={projectRow.project.id}>
+              <div className="reports-employee-project-head">
+                <strong>{projectRow.project.name}</strong>
+                <span
+                  className={`status-badge status-${projectRow.project.status.toLowerCase()}`}
+                >
+                  {projectStatusLabel(projectRow.project.status)}
+                </span>
+                <span className="reports-count-badge">
+                  {Math.round(projectRow.stats.completionPct)}%
+                </span>
+              </div>
+              {renderProgress(projectRow.stats.completionPct, 'compact')}
+              {projectRow.tasks.length === 0 ? (
+                <p className="reports-no-tasks">{r.noEmployeeTasks}</p>
+              ) : (
+                renderTaskList(projectRow.tasks, true)
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+
+  const renderMyProjectDetailModal = (row: EmployeeProjectView) => {
+    const stats = calculateTaskStats(row.tasks)
+    const groups = groupedTasks(row.tasks)
+    return (
+      <div className="modal-backdrop" role="dialog" aria-modal="true">
+        <div className="modal-card reports-detail-modal">
+          <div className="reports-detail-head">
+            <div>
+              <p className="welcome-eyebrow">{r.myProjectDetails}</p>
+              <h3>{row.project.name}</h3>
+              <p className="reports-project-meta">
+                {row.project.location || '?'}
+                {row.project.department ? ` ? ${row.project.department}` : ''}
+              </p>
+            </div>
+            <button type="button" className="ghost-btn" onClick={() => setDetail(null)}>
+              {r.closeDetails}
+            </button>
+          </div>
+
+          <div className="reports-detail-meta">
+            <div className="project-meta-item">
+              <span>{d.projectLocation}</span>
+              <strong>{row.project.location || '?'}</strong>
+            </div>
+            <div className="project-meta-item">
+              <span>{d.department}</span>
+              <strong>{row.project.department || '?'}</strong>
+            </div>
+            <div className="project-meta-item">
+              <span>{d.tasksTotal}</span>
+              <strong>{stats.total}</strong>
+            </div>
+            <div className="project-meta-item">
+              <span>{r.completionRate}</span>
+              <strong>{Math.round(stats.completionPct)}%</strong>
+            </div>
+          </div>
+
+          {renderProgress(stats.completionPct)}
+          {renderStatsPills(stats)}
+
+          <h4 className="reports-detail-subtitle">{r.projectsSectionTitle}</h4>
+          <div className="reports-task-groups">
+            {(['current', 'pending', 'completed'] as const).map((key) => (
+              <div className="reports-task-group" key={key}>
+                <h4>
+                  {key === 'current'
+                    ? r.currentTasks
+                    : key === 'pending'
+                      ? r.pendingTasks
+                      : r.completedTasks}
+                </h4>
+                {groups[key].length === 0 ? (
+                  <p className="reports-group-empty">?</p>
+                ) : (
+                  renderTaskList(groups[key], true)
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   const renderEmployeeView = () => (
     <>
-      <section className="reports-kpi-grid">
-        <div className="reports-kpi-card">
-          <span className="reports-kpi-label">{r.kpiProjects}</span>
-          <strong className="reports-kpi-value">{employeeKpis.projects}</strong>
-        </div>
-        <div className="reports-kpi-card">
-          <span className="reports-kpi-label">{r.kpiTasks}</span>
-          <strong className="reports-kpi-value">{employeeKpis.total}</strong>
-        </div>
-        <div className="reports-kpi-card current">
-          <span className="reports-kpi-label">{r.kpiCurrent}</span>
-          <strong className="reports-kpi-value">{employeeKpis.current}</strong>
-        </div>
-        <div className="reports-kpi-card pending">
-          <span className="reports-kpi-label">{r.kpiPending}</span>
-          <strong className="reports-kpi-value">{employeeKpis.pending}</strong>
-        </div>
-        <div className="reports-kpi-card completed">
-          <span className="reports-kpi-label">{r.kpiCompleted}</span>
-          <strong className="reports-kpi-value">{employeeKpis.done}</strong>
-        </div>
-      </section>
+      {renderTabs(
+        [
+          { key: 'overview', label: r.tabOverview },
+          { key: 'projects', label: r.tabProjects },
+        ],
+        employeeTab,
+        (key) => setEmployeeTab(key as 'overview' | 'projects'),
+      )}
 
-      <section className="users-panel reports-performance-panel">
-        <div className="panel-header">
-          <div>
-            <h2>{r.performanceTitle}</h2>
-            <p>{r.performanceSubtitle}</p>
-          </div>
-          <span className="reports-count-badge">{r.chartBreakdown}</span>
-        </div>
-
-        {employeeKpis.total === 0 ? (
-          <div className="reports-empty reports-empty-compact">
-            <p>{r.noTasksForChart}</p>
-          </div>
-        ) : (
-          <div className="reports-performance-body">
-            <div
-              className="reports-donut completion-only"
-              style={{ '--done-pct': `${employeeKpis.completionPct}%` } as CSSProperties}
-            >
-              <div className="reports-donut-inner">
-                <strong>{Math.round(employeeKpis.completionPct)}%</strong>
-                <span>{r.completionRate}</span>
-              </div>
+      {employeeTab === 'overview' ? (
+        <>
+          {renderKpiGrid([
+            { label: r.kpiProjects, value: employeeKpis.projects },
+            { label: r.kpiTasks, value: employeeKpis.total },
+            { label: r.kpiCurrent, value: employeeKpis.current, modifier: 'current' },
+            { label: r.kpiPending, value: employeeKpis.pending, modifier: 'pending' },
+            { label: r.kpiCompleted, value: employeeKpis.done, modifier: 'completed' },
+          ])}
+          {renderPerformance(employeeKpis, r.performanceTitle, r.performanceSubtitle)}
+        </>
+      ) : (
+        <section className="users-panel">
+          <div className="panel-header">
+            <div>
+              <h2>{r.projectsSectionTitle}</h2>
+              <p>{r.projectsSectionSubtitle}</p>
             </div>
+            <span className="missions-count-pill">{myTasksByProject.length}</span>
+          </div>
 
-            <div className="reports-performance-legend">
-              <div className="reports-legend-row completed">
-                <span className="reports-legend-dot" />
-                <span className="reports-legend-label">{r.reportedCompletion}</span>
-                <strong>{Math.round(employeeKpis.completionPct)}%</strong>
-                <small>{r.dailyReportBasis}</small>
-              </div>
-              <div className="reports-legend-row remaining">
-                <span className="reports-legend-dot" />
-                <span className="reports-legend-label">{r.remainingCompletion}</span>
-                <strong>{Math.round(100 - employeeKpis.completionPct)}%</strong>
-                <small>{r.remainingLabel}</small>
-              </div>
+          {myTasksByProject.length === 0 ? (
+            <div className="reports-empty reports-empty-compact">
+              <p>{r.noProjects}</p>
             </div>
-          </div>
-        )}
-      </section>
-
-      <section className="users-panel">
-        <div className="panel-header">
-          <div>
-            <h2>{r.projectsSectionTitle}</h2>
-            <p>{r.projectsSectionSubtitle}</p>
-          </div>
-          <span className="missions-count-pill">{employeeKpis.projects}</span>
-        </div>
-
-        {myTasksByProject.length === 0 ? (
-          <div className="reports-empty reports-empty-compact">
-            <p>{r.noProjects}</p>
-          </div>
-        ) : (
-          <div className="reports-project-list">
-            {myTasksByProject.map(({ project, tasks }) => {
-              const groups = groupedTasks(tasks)
-              const stats = calculateTaskStats(tasks)
-              return (
-                <article className="reports-project-card" key={project.id}>
-                  <div className="reports-project-head">
-                    <div>
-                      <div className="reports-project-badges">
-                        <span className={`status-badge status-${project.status.toLowerCase()}`}>
-                          {projectStatusLabel(project.status)}
-                        </span>
-                        <span className="reports-count-badge">
-                          {tasks.length} {d.taskCount}
-                        </span>
-                      </div>
-                      <h3>{project.name}</h3>
-                      <p className="reports-project-meta">
-                        {project.location || '—'}
-                        {project.department ? ` • ${project.department}` : ''}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="reports-task-summary">
-                    <span className="reports-task-pill current">
-                      {r.currentTasks}: {groups.current.length}
-                    </span>
-                    <span className="reports-task-pill pending">
-                      {r.pendingTasks}: {groups.pending.length}
-                    </span>
-                    <span className="reports-task-pill completed">
-                      {r.completedTasks}: {groups.completed.length}
-                    </span>
-                  </div>
-
-                  {renderProgress(stats.completionPct)}
-
-                  {tasks.length === 0 ? (
-                    <p className="reports-no-tasks">{r.noTasks}</p>
-                  ) : (
-                    <div className="reports-task-groups">
-                      {([
-                        ['current', groups.current],
-                        ['pending', groups.pending],
-                        ['completed', groups.completed],
-                      ] as const).map(([key, group]) => (
-                        <div className="reports-task-group" key={key}>
-                          <h4>
-                            {key === 'current'
-                              ? r.currentTasks
-                              : key === 'pending'
-                                ? r.pendingTasks
-                                : r.completedTasks}
-                          </h4>
-                          {group.length === 0 ? (
-                            <p className="reports-group-empty">—</p>
-                          ) : (
-                            renderTaskList(group)
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </article>
-              )
-            })}
-          </div>
-        )}
-      </section>
+          ) : (
+            <div className="reports-project-list">
+              {myTasksByProject.map(renderMyProjectCard)}
+            </div>
+          )}
+        </section>
+      )}
     </>
   )
 
@@ -582,246 +910,100 @@ export function ReportsPage({
 
   const renderManagementView = () => (
     <>
-      <section className="reports-kpi-grid">
-        <div className="reports-kpi-card">
-          <span className="reports-kpi-label">{r.kpiProjects}</span>
-          <strong className="reports-kpi-value">{managementKpis.projects}</strong>
-        </div>
-        <div className="reports-kpi-card current">
-          <span className="reports-kpi-label">{r.kpiInProgressProjects}</span>
-          <strong className="reports-kpi-value">{managementKpis.inProgressProjects}</strong>
-        </div>
-        <div className="reports-kpi-card completed">
-          <span className="reports-kpi-label">{r.kpiCompletedProjects}</span>
-          <strong className="reports-kpi-value">{managementKpis.completedProjects}</strong>
-        </div>
-        <div className="reports-kpi-card">
-          <span className="reports-kpi-label">{r.kpiEmployees}</span>
-          <strong className="reports-kpi-value">{managementKpis.employees}</strong>
-        </div>
-        <div className="reports-kpi-card completed">
-          <span className="reports-kpi-label">{r.overallCompletion}</span>
-          <strong className="reports-kpi-value">{Math.round(managementKpis.completionPct)}%</strong>
-        </div>
-      </section>
+      {renderTabs(
+        [
+          { key: 'overview', label: r.tabOverview },
+          { key: 'projects', label: r.tabProjects },
+          { key: 'employees', label: r.tabEmployees },
+          { key: 'daily', label: r.tabDaily },
+        ],
+        managementTab,
+        (key) => setManagementTab(key as ReportTab),
+      )}
 
-      <section className="users-panel reports-performance-panel">
-        <div className="panel-header">
-          <div>
-            <h2>{r.managementPerformanceTitle}</h2>
-            <p>{r.managementPerformanceSubtitle}</p>
-          </div>
-          <span className="reports-count-badge">{r.chartBreakdown}</span>
-        </div>
+      {managementTab === 'overview' && (
+        <>
+          {renderKpiGrid([
+            { label: r.kpiProjects, value: managementKpis.projects },
+            {
+              label: r.kpiInProgressProjects,
+              value: managementKpis.inProgressProjects,
+              modifier: 'current',
+            },
+            {
+              label: r.kpiCompletedProjects,
+              value: managementKpis.completedProjects,
+              modifier: 'completed',
+            },
+            { label: r.kpiEmployees, value: managementKpis.employees },
+            {
+              label: r.overallCompletion,
+              value: `${Math.round(managementKpis.completionPct)}%`,
+              modifier: 'completed',
+            },
+          ])}
+          {renderPerformance(
+            managementKpis,
+            r.managementPerformanceTitle,
+            r.managementPerformanceSubtitle,
+          )}
+        </>
+      )}
 
-        {managementKpis.total === 0 ? (
-          <div className="reports-empty reports-empty-compact">
-            <p>{r.noTasksForChart}</p>
+      {managementTab === 'projects' && (
+        <section className="users-panel">
+          <div className="panel-header">
+            <span className="missions-count-pill">{managementKpis.projects}</span>
           </div>
-        ) : (
-          <div className="reports-performance-body">
-            <div
-              className="reports-donut completion-only"
-              style={{ '--done-pct': `${managementKpis.completionPct}%` } as CSSProperties}
-            >
-              <div className="reports-donut-inner">
-                <strong>{Math.round(managementKpis.completionPct)}%</strong>
-                <span>{r.completionRate}</span>
-              </div>
+
+          {managementRows.length === 0 ? (
+            <div className="reports-empty reports-empty-compact">
+              <p>{r.noProjects}</p>
             </div>
-
-            <div className="reports-performance-legend">
-              <div className="reports-legend-row completed">
-                <span className="reports-legend-dot" />
-                <span className="reports-legend-label">{r.reportedCompletion}</span>
-                <strong>{Math.round(managementKpis.completionPct)}%</strong>
-                <small>{r.dailyReportBasis}</small>
-              </div>
-              <div className="reports-legend-row remaining">
-                <span className="reports-legend-dot" />
-                <span className="reports-legend-label">{r.remainingCompletion}</span>
-                <strong>{Math.round(100 - managementKpis.completionPct)}%</strong>
-                <small>{r.remainingLabel}</small>
-              </div>
+          ) : (
+            <div className="reports-project-list">
+              {managementRows.map(renderProjectCard)}
             </div>
+          )}
+        </section>
+      )}
+
+      {managementTab === 'employees' && (
+        <section className="users-panel">
+          <div className="panel-header">
+            <div>
+              <h2>{r.employeeReportTitle}</h2>
+              <p>{r.employeeReportSubtitle}</p>
+            </div>
+            <span className="missions-count-pill">{managementKpis.employees}</span>
           </div>
-        )}
-      </section>
 
-      {renderDailyReportLog()}
+          {leaderboardRows.length === 0 ? (
+            <div className="reports-empty reports-empty-compact">
+              <p>{r.noEmployees}</p>
+            </div>
+          ) : (
+            <div className="reports-leaderboard">
+              {leaderboardRows.map(renderLeaderCard)}
+            </div>
+          )}
+        </section>
+      )}
 
-      <section className="users-panel">
-        <div className="panel-header">
-          <div>
-            <h2>{r.managementProjectsTitle}</h2>
-            <p>{r.managementProjectsSubtitle}</p>
-          </div>
-          <span className="missions-count-pill">{managementKpis.projects}</span>
-        </div>
-
-        {managementRows.length === 0 ? (
-          <div className="reports-empty reports-empty-compact">
-            <p>{r.noProjects}</p>
-          </div>
-        ) : (
-          <div className="reports-project-list">
-            {managementRows.map((row) => (
-              <article
-                className={`reports-project-card ${row.project.status === 'InProgress' ? 'priority' : ''}`}
-                key={row.project.id}
-              >
-                <div className="reports-project-head">
-                  <div>
-                    <div className="reports-project-badges">
-                      <span className={`status-badge status-${row.project.status.toLowerCase()}`}>
-                        {projectStatusLabel(row.project.status)}
-                      </span>
-                      {row.project.status === 'InProgress' && (
-                        <span className="reports-priority-badge">{r.priorityInProgress}</span>
-                      )}
-                      <span className="reports-count-badge">
-                        {row.stats.total} {d.taskCount}
-                      </span>
-                      <span className="reports-count-badge">
-                        {row.employees.length} {r.employeeCount}
-                      </span>
-                    </div>
-                    <h3>{row.project.name}</h3>
-                    <p className="reports-project-meta">
-                      {row.project.location || '—'}
-                      {row.project.department ? ` • ${row.project.department}` : ''}
-                    </p>
-                  </div>
-                  <div className="reports-project-completion">
-                    <strong>{Math.round(row.stats.completionPct)}%</strong>
-                    <span>{r.projectCompletion}</span>
-                  </div>
-                </div>
-
-                {renderProgress(row.stats.completionPct)}
-                {renderStatsPills(row.stats)}
-
-                {row.employees.length > 0 && (
-                  <div className="reports-employee-strip">
-                    {row.employees.map((employeeRow) => (
-                      <div className="reports-employee-chip" key={employeeRow.member.id}>
-                        <span>{employeeRow.member.fullName}</span>
-                        <small>
-                          {employeeRow.stats.done}/{employeeRow.stats.total} •{' '}
-                          {Math.round(employeeRow.stats.completionPct)}%
-                        </small>
-                        {renderProgress(employeeRow.stats.completionPct, 'micro')}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </article>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section className="users-panel">
-        <div className="panel-header">
-          <div>
-            <h2>{r.employeeReportTitle}</h2>
-            <p>{r.employeeReportSubtitle}</p>
-          </div>
-          <span className="missions-count-pill">{managementKpis.employees}</span>
-        </div>
-
-        {employeeRows.length === 0 ? (
-          <div className="reports-empty reports-empty-compact">
-            <p>{r.noEmployees}</p>
-          </div>
-        ) : (
-          <div className="reports-employee-list">
-            {employeeRows.map((employeeRow) => (
-              <article className="reports-employee-card" key={employeeRow.member.id}>
-                <div className="reports-employee-head">
-                  <div>
-                    <strong>{employeeRow.member.fullName}</strong>
-                    <small>{employeeRow.member.department}</small>
-                  </div>
-                  <div className="reports-employee-overall">
-                    <strong>{Math.round(employeeRow.stats.completionPct)}%</strong>
-                    <span>{r.completionRate}</span>
-                  </div>
-                </div>
-
-                {renderProgress(employeeRow.stats.completionPct)}
-                {renderStatsPills(employeeRow.stats)}
-
-                <div className="reports-employee-projects">
-                  {employeeRow.projects.map((projectRow) => (
-                    <div className="reports-employee-project" key={projectRow.project.id}>
-                      <div className="reports-employee-project-head">
-                        <strong>{projectRow.project.name}</strong>
-                        <span className={`status-badge status-${projectRow.project.status.toLowerCase()}`}>
-                          {projectStatusLabel(projectRow.project.status)}
-                        </span>
-                        <span className="reports-count-badge">
-                          {Math.round(projectRow.stats.completionPct)}%
-                        </span>
-                      </div>
-
-                      {renderProgress(projectRow.stats.completionPct, 'compact')}
-
-                      {projectRow.tasks.length === 0 ? (
-                        <p className="reports-no-tasks">{r.noEmployeeTasks}</p>
-                      ) : (
-                        renderTaskList(projectRow.tasks, true)
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </article>
-            ))}
-          </div>
-        )}
-      </section>
+      {managementTab === 'daily' && renderDailyReportLog()}
     </>
   )
 
   return (
     <div className="dash-shell home-shell">
-      <header className="dash-topbar">
-        <div className="brand-mark">
-          <span className="brand-dot" aria-hidden="true" />
-          <span className="brand-name">{t.brandName}</span>
-          <span className="brand-sub">{t.navReports}</span>
-        </div>
-
-        <div className="topbar-actions">
-          {user && (
-            <div className="user-chip">
-              <span className="user-chip-name">{user.fullName}</span>
-              <span className="user-chip-sub" dir="ltr">
-                @{user.username}
-              </span>
-            </div>
-          )}
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('home')}>
-            {t.navHome}
-          </button>
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('dashboard')}>
-            {t.navDashboard}
-          </button>
-          {isManagement && (
-            <button type="button" className="ghost-btn" onClick={() => onNavigate('employees')}>
-              {t.navEmployees}
-            </button>
-          )}
-          <button type="button" className="ghost-btn" onClick={onToggleLang}>
-            {t.switchLang}
-          </button>
-          {user && (
-            <button type="button" className="logout-btn" onClick={onSignOut}>
-              {t.home.signOut}
-            </button>
-          )}
-        </div>
-      </header>
+      <AppTopbar
+        lang={lang}
+        token={token}
+        user={user}
+        onToggleLang={onToggleLang}
+        onNavigate={onNavigate}
+        onSignOut={onSignOut}
+      />
 
       <main className="dash-main home-main">
         <section className="home-hero reports-hero">
@@ -878,6 +1060,10 @@ export function ReportsPage({
           </section>
         )}
       </main>
+
+      {selectedProjectRow && renderProjectDetailModal(selectedProjectRow)}
+      {selectedEmployeeRow && renderEmployeeDetailModal(selectedEmployeeRow)}
+      {selectedMyProjectRow && renderMyProjectDetailModal(selectedMyProjectRow)}
     </div>
   )
 }

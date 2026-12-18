@@ -1,64 +1,30 @@
+import { AppTopbar } from './AppTopbar'
 import { translations } from '../i18n/translations'
 import type { AppRoute, Language, UserProfile } from '../types/auth'
 
 interface HomePageProps {
   lang: Language
+  token: string | null
   user: UserProfile | null
   onToggleLang: () => void
   onNavigate: (route: AppRoute) => void
   onSignOut: () => void
 }
 
-export function HomePage({ lang, user, onToggleLang, onNavigate, onSignOut }: HomePageProps) {
+export function HomePage({ lang, token, user, onToggleLang, onNavigate, onSignOut }: HomePageProps) {
   const t = translations[lang]
   const h = t.home
 
   return (
     <div className="dash-shell home-shell">
-      <header className="dash-topbar">
-        <div className="brand-mark">
-          <span className="brand-dot" aria-hidden="true" />
-          <span className="brand-name">{t.brandName}</span>
-          <span className="brand-sub">{t.brandTagline}</span>
-        </div>
-
-        <div className="topbar-actions">
-          {user && (
-            <div className="user-chip">
-              <span className="user-chip-name">{user.fullName}</span>
-              <span className="user-chip-sub" dir="ltr">
-                @{user.username}
-              </span>
-            </div>
-          )}
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('dashboard')}>
-            {t.navDashboard}
-          </button>
-          {user?.role === 'Management' && (
-            <button type="button" className="ghost-btn" onClick={() => onNavigate('employees')}>
-              {t.navEmployees}
-            </button>
-          )}
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('reports')}>
-            {t.navReports}
-          </button>
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('missions')}>
-            {t.navMissions}
-          </button>
-          <button type="button" className="ghost-btn" onClick={onToggleLang}>
-            {t.switchLang}
-          </button>
-          {user ? (
-            <button type="button" className="logout-btn" onClick={onSignOut}>
-              {h.signOut}
-            </button>
-          ) : (
-            <button type="button" className="primary-btn" onClick={() => onNavigate('dashboard')}>
-              {h.signIn}
-            </button>
-          )}
-        </div>
-      </header>
+      <AppTopbar
+        lang={lang}
+        token={token}
+        user={user}
+        onToggleLang={onToggleLang}
+        onNavigate={onNavigate}
+        onSignOut={onSignOut}
+      />
 
       <main className="dash-main home-main">
         <section className="home-hero">

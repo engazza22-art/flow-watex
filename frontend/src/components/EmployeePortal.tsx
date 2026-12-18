@@ -1,5 +1,7 @@
+import { AppTopbar } from './AppTopbar'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { translations, translateError } from '../i18n/translations'
+import { OPEN_NOTIFICATIONS_EVENT, consumeOpenNotificationsRequest } from './NotificationsButton'
 import {
   ApiError,
   addTaskDailyReportApi,
@@ -25,12 +27,10 @@ import type {
   Mission,
   MissionStatus,
   Project,
-  ProjectStatus,
   ProjectTask,
   UserProfile,
 } from '../types/auth'
 
-const PROJECT_STATUS_OPTIONS: ProjectStatus[] = ['New', 'InProgress', 'Completed', 'OnHold']
 
 function todayInputValue(): string {
   const now = new Date()
@@ -63,7 +63,8 @@ export function EmployeePortal({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState<'All' | ProjectStatus>('All')
+  const [projectView, setProjectView] = useState<'current' | 'completed'>('current')
+  const [taskView, setTaskView] = useState<'current' | 'completed'>('current')
   const [openProjectId, setOpenProjectId] = useState<string | null>(null)
   const [openTaskId, setOpenTaskId] = useState<string | null>(null)
   const [openingTaskId, setOpeningTaskId] = useState<string | null>(null)
@@ -186,8 +187,11 @@ export function EmployeePortal({
   )
 
   const myTasks = useMemo(
-    () => allMyTasks.filter(({ task }) => task.status !== 'Done'),
-    [allMyTasks],
+    () =>
+      allMyTasks.filter(({ task }) =>
+        taskView === 'completed' ? task.status === 'Done' : task.status !== 'Done',
+      ),
+    [allMyTasks, taskView],
   )
 
   const filteredProjects = useMemo(() => {
@@ -197,10 +201,11 @@ export function EmployeePortal({
         !query ||
         project.name.toLowerCase().includes(query) ||
         (project.description ?? '').toLowerCase().includes(query)
-      const matchesStatus = statusFilter === 'All' || project.status === statusFilter
-      return matchesQuery && matchesStatus
+      const isCompleted = project.status === 'Completed'
+      const matchesView = projectView === 'completed' ? isCompleted : !isCompleted
+      return matchesQuery && matchesView
     })
-  }, [projects, search, statusFilter])
+  }, [projects, search, projectView])
 
   const openProject = projects.find((project) => project.id === openProjectId) ?? null
   const openTaskProject = projects.find((project) => project.tasks.some((t) => t.id === openTaskId)) ?? null
@@ -231,10 +236,13 @@ export function EmployeePortal({
 
   const taskRows = (project: Project) =>
     project.tasks.filter(
-      (task: ProjectTask) =>
-        task.status !== 'Done' &&
-        (task.employeeId === user.id ||
-          (task.assignees ?? []).some((assignee) => assignee.id === user.id)),
+      (task: ProjectTask) => {
+        const mine =
+          task.employeeId === user.id ||
+          (task.assignees ?? []).some((assignee) => assignee.id === user.id)
+        const matchesView = taskView === 'completed' ? task.status === 'Done' : task.status !== 'Done'
+        return mine && matchesView
+      },
     )
 
   const handleOpenTask = async (projectId: string, task: ProjectTask) => {
@@ -619,10 +627,20 @@ export function EmployeePortal({
     }
   }
 
-  const jumpToNotifications = () => {
+  const jumpToNotifications = useCallback(() => {
     setShowAllNotifications(true)
     notificationsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }
+  }, [])
+
+  useEffect(() => {
+    const openNotifications = () => jumpToNotifications()
+    const checkPending = () => {
+      if (consumeOpenNotificationsRequest()) openNotifications()
+    }
+    checkPending()
+    window.addEventListener(OPEN_NOTIFICATIONS_EVENT, openNotifications)
+    return () => window.removeEventListener(OPEN_NOTIFICATIONS_EVENT, openNotifications)
+  }, [jumpToNotifications])
 
   const visibleNotifications = useMemo(
     () => (showAllNotifications ? notifications : notifications.slice(0, 5)),
@@ -631,44 +649,14 @@ export function EmployeePortal({
 
   return (
     <div className="dash-shell">
-      <header className="dash-topbar">
-        <div className="brand-mark">
-          <span className="brand-dot" aria-hidden="true" />
-          <span className="brand-name">{t.brandName}</span>
-          <span className="role-badge employee">{t.roles.Employee}</span>
-        </div>
-        <div className="topbar-actions">
-          <div className="user-chip">
-            <span className="user-chip-name">{user.fullName}</span>
-            <span className="user-chip-sub" dir="ltr">
-              @{user.username}
-            </span>
-          </div>
-          <button
-            type="button"
-            className={`ghost-btn emp-notify-nav-btn ${unreadCount > 0 ? 'has-unread' : ''}`}
-            onClick={jumpToNotifications}
-          >
-            <span>🔔 {n.buttonLabel}</span>
-            {unreadCount > 0 && <span className="emp-notify-badge">{unreadCount}</span>}
-          </button>
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('home')}>
-            {t.navHome}
-          </button>
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('missions')}>
-            {t.navMissions}
-          </button>
-          <button type="button" className="ghost-btn" onClick={() => onNavigate('reports')}>
-            {t.navReports}
-          </button>
-          <button type="button" className="ghost-btn" onClick={onToggleLang}>
-            {t.switchLang}
-          </button>
-          <button type="button" className="logout-btn" onClick={onSignOut}>
-            {d.signOut}
-          </button>
-        </div>
-      </header>
+      <AppTopbar
+        lang={lang}
+        token={token}
+        user={user}
+        onToggleLang={onToggleLang}
+        onNavigate={onNavigate}
+        onSignOut={onSignOut}
+      />
 
       <main className="dash-main">
         <section className="employee-portal-intro">
@@ -831,21 +819,18 @@ export function EmployeePortal({
             <div className="filter-pills">
               <button
                 type="button"
-                className={`filter-pill ${statusFilter === 'All' ? 'active' : ''}`}
-                onClick={() => setStatusFilter('All')}
+                className={`filter-pill ${projectView === 'current' ? 'active' : ''}`}
+                onClick={() => setProjectView('current')}
               >
-                {d.projectFilterAll}
+                {d.projectViewCurrent}
               </button>
-              {PROJECT_STATUS_OPTIONS.map((status) => (
-                <button
-                  key={status}
-                  type="button"
-                  className={`filter-pill ${statusFilter === status ? 'active' : ''}`}
-                  onClick={() => setStatusFilter(status)}
-                >
-                  {statusLabel(status)}
-                </button>
-              ))}
+              <button
+                type="button"
+                className={`filter-pill ${projectView === 'completed' ? 'active' : ''}`}
+                onClick={() => setProjectView('completed')}
+              >
+                {d.projectViewCompleted}
+              </button>
             </div>
           </div>
 
@@ -915,10 +900,28 @@ export function EmployeePortal({
               <h2>{d.myTasksTitle}</h2>
               <p>{d.myTasksSubtitle}</p>
             </div>
-            <span className="task-total-badge">{myTasks.length}</span>
+            <div className="tasks-section-actions">
+              <div className="filter-pills">
+                <button
+                  type="button"
+                  className={`filter-pill ${taskView === 'current' ? 'active' : ''}`}
+                  onClick={() => setTaskView('current')}
+                >
+                  {d.projectViewCurrent}
+                </button>
+                <button
+                  type="button"
+                  className={`filter-pill ${taskView === 'completed' ? 'active' : ''}`}
+                  onClick={() => setTaskView('completed')}
+                >
+                  {d.projectViewCompleted}
+                </button>
+              </div>
+              <span className="task-total-badge">{myTasks.length}</span>
+            </div>
           </div>
           {myTasks.length === 0 ? (
-            <div className="projects-empty">{d.myTasksEmpty}</div>
+            <div className="projects-empty">{taskView === 'completed' ? ((d as Record<string, string>).noCompletedTasks ?? d.myTasksEmpty) : d.myTasksEmpty}</div>
           ) : (
             <div className="my-task-grid">
               {myTasks.map(({ task, project }) => (
@@ -1020,11 +1023,29 @@ export function EmployeePortal({
                 <h4>{d.myTasksTitle}</h4>
                 <p>{d.myTasksSubtitle}</p>
               </div>
-              <span className="task-total-badge">{taskRows(openProject).length}</span>
+              <div className="tasks-section-actions">
+                <div className="filter-pills">
+                  <button
+                    type="button"
+                    className={`filter-pill ${taskView === 'current' ? 'active' : ''}`}
+                    onClick={() => setTaskView('current')}
+                  >
+                    {d.projectViewCurrent}
+                  </button>
+                  <button
+                    type="button"
+                    className={`filter-pill ${taskView === 'completed' ? 'active' : ''}`}
+                    onClick={() => setTaskView('completed')}
+                  >
+                    {d.projectViewCompleted}
+                  </button>
+                </div>
+                <span className="task-total-badge">{taskRows(openProject).length}</span>
+              </div>
             </div>
 
             {taskRows(openProject).length === 0 ? (
-              <p className="employee-task-empty">{d.myTasksEmpty}</p>
+              <p className="employee-task-empty">{taskView === 'completed' ? ((d as Record<string, string>).noCompletedTasks ?? d.myTasksEmpty) : d.myTasksEmpty}</p>
             ) : (
               <ul className="task-list">
                 {taskRows(openProject).map((task) => (

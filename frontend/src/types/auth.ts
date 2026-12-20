@@ -62,6 +62,22 @@ export interface TaskDailyReport {
   reportDate: string
   completionPercent: number
   summary: string
+  isApproved: boolean
+  approvedById: string | null
+  approvedByName: string
+  approvedAtUtc: string | null
+  createdAtUtc: string
+}
+
+export type TaskCommentPriority = 'Normal' | 'High' | 'Urgent'
+
+export interface TaskComment {
+  id: string
+  taskId: string
+  authorId: string
+  authorName: string
+  priority: TaskCommentPriority
+  content: string
   createdAtUtc: string
 }
 
@@ -78,6 +94,15 @@ export interface ProjectTask {
   createdAtUtc: string
   completionPercent: number
   dailyReports: TaskDailyReport[]
+  comments: TaskComment[]
+}
+
+export interface ProjectFile {
+  id: string
+  fileName: string
+  contentType: string
+  sizeBytes: number
+  uploadedAtUtc: string
 }
 
 export interface Project {
@@ -91,9 +116,14 @@ export interface Project {
   deliveryDate: string | null
   employees: ProjectMember[]
   tasks: ProjectTask[]
+  files?: ProjectFile[]
   createdById: string
   createdByName: string
   createdAtUtc: string
+  isApproved?: boolean
+  approvedById?: string | null
+  approvedByName?: string
+  approvedAtUtc?: string | null
 }
 
 export interface CreateProjectTaskItem {
@@ -111,6 +141,7 @@ export interface CreateProjectRequest {
   status: ProjectStatus
   startDate: string | null
   deliveryDate: string | null
+  createdByName?: string
   employeeIds: string[]
   tasks: CreateProjectTaskItem[]
 }
@@ -191,14 +222,21 @@ export interface CreateMissionPayload {
   files: File[]
 }
 
-export type NotificationType = 'TaskAssigned' | 'MissionAssigned'
+export type NotificationType =
+  | 'TaskAssigned'
+  | 'TaskComment'
+  | 'TaskCompleted'
+  | 'ReportApproved'
+  | 'DailyReportReminder'
+  | 'MissionAssigned'
+  | 'ProjectApprovalPending'
 
 export interface EmployeeNotification {
   id: string
   type: NotificationType
   title: string
   message: string
-  entityType: 'ProjectTask' | 'Mission'
+  entityType: 'ProjectTask' | 'Mission' | 'Project'
   entityId: string
   relatedProjectId: string | null
   itemTitle: string

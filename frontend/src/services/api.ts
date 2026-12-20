@@ -136,6 +136,15 @@ export function createProjectApi(token: string, payload: CreateProjectRequest): 
   })
 }
 
+export function approveProjectApi(token: string, projectId: string): Promise<Project> {
+  return requestJson<Project>(`/api/projects/${projectId}/approve`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  })
+}
+
 export function addProjectEmployeesApi(
   token: string,
   projectId: string,
@@ -177,6 +186,25 @@ export function startTaskApi(
   })
 }
 
+export function updateTaskAssigneesApi(
+  token: string,
+  projectId: string,
+  taskId: string,
+  employeeIds: string[],
+): Promise<ProjectTask> {
+  return requestJson<ProjectTask>(
+    `/api/projects/${projectId}/tasks/${taskId}/assignees`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ employeeIds }),
+    },
+  )
+}
+
 export function updateTaskStatusApi(
   token: string,
   projectId: string,
@@ -200,6 +228,39 @@ export function addTaskDailyReportApi(
   payload: { reportDate?: string | null; completionPercent: number; summary: string },
 ): Promise<ProjectTask> {
   return requestJson<ProjectTask>(`/api/projects/${projectId}/tasks/${taskId}/reports`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function approveTaskDailyReportApi(
+  token: string,
+  projectId: string,
+  taskId: string,
+  reportId: string,
+): Promise<ProjectTask> {
+  return requestJson<ProjectTask>(
+    `/api/projects/${projectId}/tasks/${taskId}/reports/${reportId}/approve`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    },
+  )
+}
+
+export function addTaskCommentApi(
+  token: string,
+  projectId: string,
+  taskId: string,
+  payload: { content: string; priority: import('../types/auth').TaskCommentPriority },
+): Promise<ProjectTask> {
+  return requestJson<ProjectTask>(`/api/projects/${projectId}/tasks/${taskId}/comments`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -383,6 +444,47 @@ export function updateMissionClientContactApi(
       body: JSON.stringify({ clientName, clientContact }),
     },
   )
+}
+
+export function convertMissionToProjectApi(
+  token: string,
+  missionId: string,
+): Promise<{
+  project: import('../types/auth').Project
+  mission: import('../types/auth').Mission
+}> {
+  return requestJson<{
+    project: import('../types/auth').Project
+    mission: import('../types/auth').Mission
+  }>(`/api/missions/${missionId}/convert-to-project`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  })
+}
+
+export async function downloadProjectFileApi(
+  token: string,
+  projectId: string,
+  fileId: string,
+  fileName: string,
+): Promise<void> {
+  const response = await fetch(`/api/projects/${projectId}/files/${fileId}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  })
+  if (!response.ok) {
+    throw new ApiError('Failed to download file.', response.status)
+  }
+  const blob = await response.blob()
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = fileName
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
 }
 
 export async function downloadMissionFileApi(

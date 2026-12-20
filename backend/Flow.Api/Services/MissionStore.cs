@@ -17,12 +17,15 @@ public sealed class MissionStore
 
     private readonly IDbContextFactory<FlowDbContext> _dbFactory;
     private readonly string _missionsStorageRoot;
+    private readonly string _projectsStorageRoot;
 
     public MissionStore(IDbContextFactory<FlowDbContext> dbFactory, IWebHostEnvironment env)
     {
         _dbFactory = dbFactory;
         _missionsStorageRoot = Path.Combine(env.ContentRootPath, "App_Data", "missions");
+        _projectsStorageRoot = Path.Combine(env.ContentRootPath, "App_Data", "projects");
         Directory.CreateDirectory(_missionsStorageRoot);
+        Directory.CreateDirectory(_projectsStorageRoot);
     }
 
     public async Task<IReadOnlyList<MissionDto>> GetAllAsync()
@@ -546,6 +549,262 @@ public sealed class MissionStore
             CleanupTempFiles(writtenPaths);
             throw;
         }
+    }
+
+    public async Task<(ProjectDto? Project, MissionDto? Mission, string? Error)> ConvertToProjectAsync(
+        Guid missionId,
+        Guid? actorId,
+        string actorUsername,
+        string actorFullName,
+        string actorDepartment,
+        bool isManagement)
+    {
+        await using FlowDbContext db = await _dbFactory.CreateDbContextAsync();
+        MissionRecord? mission = await db.Missions
+            .Include(m => m.Files)
+            .Include(m => m.Tasks)
+            .Include(m => m.Notes)
+            .FirstOrDefaultAsync(m => m.Id == missionId);
+
+        if (mission is null)
+        {
+            return (null, null, "MISSION_NOT_FOUND");
+        }
+
+        if (mission.ProjectId.HasValue)
+        {
+            return (null, null, "MISSION_ALREADY_CONVERTED");
+        }
+
+        string rawName = !string.IsNullOrWhiteSpace(mission.Title)
+            ? mission.Title.Trim()
+            : !string.IsNullOrWhiteSpace(mission.ProjectName)
+                ? mission.ProjectName.Trim()
+                : mission.Location.Trim();
+        if (string.IsNullOrWhiteSpace(rawName))
+        {
+            rawName = $"Mission {mission.Id.ToString("N")[..6]}";
+        }
+        string projectName = rawName.Length <= 120 ? rawName : rawName[..120];
+
+        var descParts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(mission.Brief))
+        {
+            descParts.Add(mission.Brief.Trim());
+        }
+        if (!string.IsNullOrWhiteSpace(mission.ClientName))
+        {
+            descParts.Add($"Client: {mission.ClientName.Trim()}");
+        }
+        if (!string.IsNullOrWhiteSpace(mission.ClientContact))
+        {
+            descParts.Add($"Contact: {mission.ClientContact.Trim()}");
+        }
+        if (mission.Notes.Count > 0)
+        {
+            descParts.Add(string.Join("\n", mission.Notes.OrderBy(n => n.CreatedAtUtc).Select(n => $"{n.AuthorName}: {n.Content}")));
+        }
+        string fullDesc = string.Join("\n\n", descParts);
+        if (fullDesc.Length > 1500)
+        {
+            fullDesc = fullDesc[..1500];
+        }
+
+        string projectStatus = string.Equals(mission.Status, MissionStatuses.InProgress, StringComparison.OrdinalIgnoreCase)
+            ? ProjectStatuses.InProgress
+            : string.Equals(mission.Status, MissionStatuses.Completed, StringComparison.OrdinalIgnoreCase)
+                ? ProjectStatuses.Completed
+                : ProjectStatuses.New;
+
+        DateTime now = DateTime.UtcNow;
+        var project = new ProjectRecord
+        {
+            Id = Guid.NewGuid(),
+            Name = projectName,
+            Location = mission.Location.Length <= 200 ? mission.Location : mission.Location[..200],
+            Description = fullDesc,
+            Status = projectStatus,
+            Department = !string.IsNullOrWhiteSpace(mission.EmployeeDepartment)
+                ? mission.EmployeeDepartment
+                : actorDepartment,
+            StartDate = mission.ScheduledAt.Date,
+            DeliveryDate = null,
+            CreatedById = actorId ?? Guid.Empty,
+            CreatedByName = string.IsNullOrWhiteSpace(actorFullName) ? actorUsername : actorFullName,
+            CreatedAtUtc = now,
+            IsApproved = isManagement,
+            ApprovedById = isManagement ? actorId : null,
+            ApprovedByName = isManagement ? (string.IsNullOrWhiteSpace(actorFullName) ? actorUsername : actorFullName) : string.Empty,
+            ApprovedAtUtc = isManagement ? now : null
+        };
+
+        if (mission.EmployeeId != Guid.Empty && !string.IsNullOrWhiteSpace(mission.EmployeeName))
+        {
+            project.Employees.Add(new ProjectEmployeeRecord
+            {
+                ProjectId = project.Id,
+                UserId = mission.EmployeeId,
+                FullName = mission.EmployeeName,
+                Department = mission.EmployeeDepartment,
+                AddedAtUtc = now
+            });
+        }
+
+        foreach (MissionTaskRecord mt in mission.Tasks.OrderBy(t => t.CreatedAtUtc))
+        {
+            string taskTitle = mt.Title.Trim();
+            if (string.IsNullOrWhiteSpace(taskTitle)) continue;
+
+            var pt = new ProjectTaskRecord
+            {
+                Id = Guid.NewGuid(),
+                ProjectId = project.Id,
+                Title = taskTitle.Length <= 200 ? taskTitle : taskTitle[..200],
+                Description = string.Empty,
+                Status = mt.IsCompleted ? TaskStatuses.Done : TaskStatuses.Todo,
+                EmployeeId = Guid.Empty,
+                EmployeeName = string.Empty,
+                CreatedAtUtc = now
+            };
+            project.Tasks.Add(pt);
+        }
+
+        var copiedPaths = new List<string>();
+        try
+        {
+            if (mission.Files.Count > 0)
+            {
+                string srcDir = Path.Combine(_missionsStorageRoot, mission.Id.ToString("N"));
+                string destDir = Path.Combine(_projectsStorageRoot, project.Id.ToString("N"));
+                Directory.CreateDirectory(destDir);
+
+                foreach (MissionFileRecord mf in mission.Files.OrderBy(f => f.UploadedAtUtc))
+                {
+                    string srcPath = Path.Combine(srcDir, mf.StoredFileName);
+                    if (!File.Exists(srcPath)) continue;
+
+                    Guid newFileId = Guid.NewGuid();
+                    string ext = Path.GetExtension(mf.FileName);
+                    string newStoredName = $"{newFileId:N}{ext}";
+                    string destPath = Path.Combine(destDir, newStoredName);
+                    File.Copy(srcPath, destPath, overwrite: true);
+                    copiedPaths.Add(destPath);
+
+                    project.Files.Add(new ProjectFileRecord
+                    {
+                        Id = newFileId,
+                        ProjectId = project.Id,
+                        FileName = mf.FileName,
+                        StoredFileName = newStoredName,
+                        ContentType = mf.ContentType,
+                        SizeBytes = mf.SizeBytes,
+                        UploadedAtUtc = now
+                    });
+                }
+            }
+
+            mission.ProjectId = project.Id;
+            mission.ProjectName = project.Name;
+
+            db.Projects.Add(project);
+            db.AuditLogs.Add(new AuditLogRecord
+            {
+                OccurredAtUtc = now,
+                UserId = actorId,
+                Username = actorUsername,
+                Action = "MissionConvertedToProject",
+                EntityType = "Project",
+                EntityId = project.Id.ToString(),
+                Details = $"Converted mission '{mission.Title}' to project '{project.Name}' ({project.Tasks.Count} tasks, {project.Files.Count} files)."
+            });
+
+            if (!isManagement)
+            {
+                string employeeDisplayName = !string.IsNullOrWhiteSpace(actorFullName)
+                    ? actorFullName.Trim()
+                    : !string.IsNullOrWhiteSpace(mission.EmployeeName)
+                        ? mission.EmployeeName
+                        : actorUsername;
+
+                List<Guid> managementUserIds = await db.Users
+                    .AsNoTracking()
+                    .Where(u => u.Role == UserRoles.Management && u.IsActive && (!actorId.HasValue || u.Id != actorId.Value))
+                    .Select(u => u.Id)
+                    .ToListAsync();
+
+                string rawNotificationMsg =
+                    $"قام {employeeDisplayName} بتحويل مأمورية إلى مشروع جديد «{project.Name}» وهو بانتظار اعتماد الإدارة.";
+                string notificationMessage = rawNotificationMsg.Length <= 600
+                    ? rawNotificationMsg
+                    : rawNotificationMsg[..597] + "...";
+
+                foreach (Guid managerId in managementUserIds)
+                {
+                    db.QueueNotification(
+                        managerId,
+                        NotificationTypes.ProjectApprovalPending,
+                        "مشروع جديد بانتظار الاعتماد",
+                        notificationMessage,
+                        "Project",
+                        project.Id,
+                        project.Id,
+                        project.Name,
+                        project.Location,
+                        employeeDisplayName,
+                        now);
+                }
+            }
+
+            await db.SaveChangesAsync();
+        }
+        catch
+        {
+            CleanupTempFiles(copiedPaths);
+            throw;
+        }
+
+        var domainProject = new Project
+        {
+            Id = project.Id,
+            Name = project.Name,
+            Location = project.Location,
+            Description = project.Description,
+            Status = project.Status,
+            Department = project.Department,
+            StartDate = project.StartDate,
+            DeliveryDate = project.DeliveryDate,
+            Employees = project.Employees
+                .Select(e => new ProjectMember(e.UserId, e.FullName, e.Department, e.AddedAtUtc))
+                .ToList(),
+            Tasks = project.Tasks
+                .Select(t => new ProjectTask
+                {
+                    Id = t.Id,
+                    Title = t.Title,
+                    Description = t.Description,
+                    Status = t.Status,
+                    EmployeeId = t.EmployeeId,
+                    EmployeeName = t.EmployeeName,
+                    Assignees = t.Assignees
+                        .Select(a => new TaskAssignee(a.UserId, a.FullName, a.Department))
+                        .ToList(),
+                    CreatedAtUtc = t.CreatedAtUtc,
+                    CompletionPercent = string.Equals(t.Status, TaskStatuses.Done, StringComparison.OrdinalIgnoreCase) ? 100 : 0
+                })
+                .ToList(),
+            Files = project.Files
+                .Select(f => new ProjectFileDto(f.Id, f.FileName, f.ContentType, f.SizeBytes, f.UploadedAtUtc))
+                .ToList(),
+            CreatedById = project.CreatedById,
+            CreatedByName = project.CreatedByName,
+            CreatedAtUtc = project.CreatedAtUtc,
+            IsApproved = project.IsApproved,
+            ApprovedById = project.ApprovedById,
+            ApprovedByName = project.ApprovedByName,
+            ApprovedAtUtc = project.ApprovedAtUtc
+        };
+
+        return (ProjectDto.FromProject(domainProject), ToDto(mission), null);
     }
 
     private static void CleanupTempFiles(IEnumerable<string> paths)

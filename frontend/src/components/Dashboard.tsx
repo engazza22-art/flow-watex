@@ -4,11 +4,14 @@ import { translations, translateError } from '../i18n/translations'
 import {
   ApiError,
   addProjectEmployeesApi,
+  approveProjectApi,
   createTaskApi,
   createUserApi,
+  downloadProjectFileApi,
   fetchProjectsApi,
   fetchUsersApi,
   resetUserPasswordApi,
+  updateTaskAssigneesApi,
   updateTaskStatusApi,
   updateUserStatusApi,
 } from '../services/api'
@@ -70,7 +73,9 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
   const [taskError, setTaskError] = useState<string | null>(null)
   const [taskFeedback, setTaskFeedback] = useState<string | null>(null)
   const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null)
-  const [taskView, setTaskView] = useState<'current' | 'completed'>('current')
+  const [assignDrafts, setAssignDrafts] = useState<Record<string, string>>({})
+  const [assigningTaskId, setAssigningTaskId] = useState<string | null>(null)
+  const [approvingProjectId, setApprovingProjectId] = useState<string | null>(null)
 
   // Add employees to an existing project
   const [showAddEmployees, setShowAddEmployees] = useState(false)
@@ -95,6 +100,67 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
   const [resetPasswordVal, setResetPasswordVal] = useState('')
   const [resetting, setResetting] = useState(false)
   const [resetError, setResetError] = useState<string | null>(null)
+
+  const handleAssignTask = async (projectId: string, taskId: string) => {
+    const selectedEmployeeId = assignDrafts[taskId]
+    if (!selectedEmployeeId) return
+    setAssigningTaskId(taskId)
+    setTaskError(null)
+    setTaskFeedback(null)
+    try {
+      const updatedTask = await updateTaskAssigneesApi(token, projectId, taskId, [
+        selectedEmployeeId,
+      ])
+      setProjects((prev) =>
+        prev.map((project) =>
+          project.id === projectId
+            ? {
+                ...project,
+                tasks: project.tasks.map((task) =>
+                  task.id === taskId ? updatedTask : task,
+                ),
+              }
+            : project,
+        ),
+      )
+      setTaskFeedback(d.taskCreateSuccess)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onSignOut()
+        return
+      }
+      setTaskError(
+        err instanceof ApiError
+          ? translateError(lang, err.code, err.accountRole, err.message)
+          : t.errors.UNKNOWN,
+      )
+    } finally {
+      setAssigningTaskId(null)
+    }
+  }
+
+  const handleApproveProject = async (projectId: string) => {
+    setApprovingProjectId(projectId)
+    setTaskError(null)
+    setTaskFeedback(null)
+    try {
+      const updated = await approveProjectApi(token, projectId)
+      setProjects((prev) => prev.map((p) => (p.id === projectId ? updated : p)))
+      setTaskFeedback(d.projectApprovedSuccess)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onSignOut()
+        return
+      }
+      setTaskError(
+        err instanceof ApiError
+          ? translateError(lang, err.code, err.accountRole, err.message)
+          : t.errors.UNKNOWN,
+      )
+    } finally {
+      setApprovingProjectId(null)
+    }
+  }
 
   const projectStatusLabel = (status: ProjectStatus) => {
     switch (status) {
@@ -135,7 +201,6 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
     setNewProjectEmployeeIds([])
     setAddEmployeesError(null)
     setAddEmployeesFeedback(null)
-    setTaskView('current')
   }
 
   const closeProjectDetails = () => {
@@ -148,8 +213,30 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
     setNewProjectEmployeeIds([])
     setAddEmployeesError(null)
     setAddEmployeesFeedback(null)
-    setTaskView('current')
   }
+
+  useEffect(() => {
+    const pendingProjectId = sessionStorage.getItem('flow_open_project_id')
+    if (pendingProjectId) {
+      const target = projects.find((project) => project.id === pendingProjectId)
+      if (target) {
+        sessionStorage.removeItem('flow_open_project_id')
+        setOpenProjectId(target.id)
+      }
+    }
+  }, [projects])
+
+  useEffect(() => {
+    const onOpenProject = (event: Event) => {
+      const custom = event as CustomEvent<string>
+      if (custom.detail) {
+        sessionStorage.removeItem('flow_open_project_id')
+        setOpenProjectId(custom.detail)
+      }
+    }
+    window.addEventListener('flow:open-project', onOpenProject)
+    return () => window.removeEventListener('flow:open-project', onOpenProject)
+  }, [])
 
   const resetAddEmployeesForm = () => {
     setNewProjectEmployeeIds([])
@@ -627,9 +714,16 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                     <article key={project.id} className="project-card">
                       <div className="project-card-head">
                         <h3>{project.name}</h3>
-                        <span className={`project-status ${project.status.toLowerCase()}`}>
-                          {projectStatusLabel(project.status)}
-                        </span>
+                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                          {project.isApproved === false && (
+                            <span className="report-approval-badge pending">
+                              ⏳ {d.pendingApprovalBadge}
+                            </span>
+                          )}
+                          <span className={`project-status ${project.status.toLowerCase()}`}>
+                            {projectStatusLabel(project.status)}
+                          </span>
+                        </div>
                       </div>
                       {project.description && (
                         <p className="project-desc">{project.description}</p>
@@ -650,6 +744,10 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                         <div className="project-meta-item">
                           <span>{d.projectDelivery}</span>
                           <strong>{formatProjectDate(project.deliveryDate)}</strong>
+                        </div>
+                        <div className="project-meta-item">
+                          <span>{d.projectCreatedByLabel}</span>
+                          <strong>{project.createdByName || '—'}</strong>
                         </div>
                       </div>
                       <div className="project-employees">
@@ -850,6 +948,15 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                 <h3>{openProject.name}</h3>
               </div>
               <div className="project-detail-head-actions">
+                {openProject.isApproved === false ? (
+                  <span className="report-approval-badge pending">
+                    ⏳ {d.pendingApprovalBadge}
+                  </span>
+                ) : (
+                  <span className="report-approval-badge approved">
+                    ✓ {d.approvedMainProjectBadge}
+                  </span>
+                )}
                 <span className={`project-status ${openProject.status.toLowerCase()}`}>
                   {projectStatusLabel(openProject.status)}
                 </span>
@@ -869,6 +976,22 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                 </button>
               </div>
             </div>
+
+            {openProject.isApproved === false && (
+              <div className="report-approval-box pending" style={{ marginBottom: '14px' }}>
+                <p style={{ margin: '0 0 8px' }}>{d.pendingApprovalHint}</p>
+                <button
+                  type="button"
+                  className="primary-btn"
+                  disabled={approvingProjectId === openProject.id}
+                  onClick={() => void handleApproveProject(openProject.id)}
+                >
+                  {approvingProjectId === openProject.id
+                    ? d.approvingProjectBtn
+                    : `✓ ${d.approveProjectBtn}`}
+                </button>
+              </div>
+            )}
 
             {openProject.description && (
               <p className="project-detail-desc">{openProject.description}</p>
@@ -890,6 +1013,10 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
               <div className="project-meta-item">
                 <span>{d.projectDelivery}</span>
                 <strong>{formatProjectDate(openProject.deliveryDate)}</strong>
+              </div>
+              <div className="project-meta-item">
+                <span>{d.projectCreatedByLabel}</span>
+                <strong>{openProject.createdByName || '—'}</strong>
               </div>
             </div>
 
@@ -959,22 +1086,6 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                 <p>{d.projectTasksSubtitle}</p>
               </div>
               <div className="tasks-section-actions">
-                <div className="filter-pills">
-                  <button
-                    type="button"
-                    className={`filter-pill ${taskView === 'current' ? 'active' : ''}`}
-                    onClick={() => setTaskView('current')}
-                  >
-                    {d.projectViewCurrent}
-                  </button>
-                  <button
-                    type="button"
-                    className={`filter-pill ${taskView === 'completed' ? 'active' : ''}`}
-                    onClick={() => setTaskView('completed')}
-                  >
-                    {d.projectViewCompleted}
-                  </button>
-                </div>
                 <span className="task-total-badge">
                   {openProject.tasks.length} {d.taskCount}
                 </span>
@@ -985,17 +1096,72 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
             {taskFeedback && <div className="alert-success">{taskFeedback}</div>}
 
             <div className="employee-task-list">
+              {(() => {
+                const unassignedTasks = openProject.tasks.filter(
+                  (task) =>
+                    (!task.employeeId ||
+                      task.employeeId === '00000000-0000-0000-0000-000000000000') &&
+                    (task.assignees ?? []).length === 0,
+                )
+                if (unassignedTasks.length === 0) return null
+                return (
+                  <section className="employee-task-group">
+                    <div className="employee-task-head">
+                      <div className="employee-task-info">
+                        <strong>{d.unassignedTasksSection}</strong>
+                        <small>{unassignedTasks.length}</small>
+                      </div>
+                    </div>
+                    <ul className="task-list">
+                      {unassignedTasks.map((task) => (
+                        <li key={task.id} className="task-item">
+                          <div className="task-item-main">
+                            <strong>{task.title}</strong>
+                            {task.description && <p>{task.description}</p>}
+                          </div>
+                          <div className="task-item-actions" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                            <span className={`task-status-badge ${task.status.toLowerCase()}`}>
+                              {taskStatusLabel(task.status)}
+                            </span>
+                            <select
+                              value={assignDrafts[task.id] ?? ''}
+                              onChange={(e) =>
+                                setAssignDrafts((prev) => ({
+                                  ...prev,
+                                  [task.id]: e.target.value,
+                                }))
+                              }
+                            >
+                              <option value="">{d.assignTaskEmployee}</option>
+                              {openProject.employees.map((emp) => (
+                                <option key={emp.id} value={emp.id}>
+                                  {emp.fullName}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              className="table-btn"
+                              disabled={!assignDrafts[task.id] || assigningTaskId === task.id}
+                              onClick={() => void handleAssignTask(openProject.id, task.id)}
+                            >
+                              {d.assignTaskBtn}
+                            </button>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )
+              })()}
               {openProject.employees.length === 0 ? (
                 <div className="projects-empty">{d.projectNoEmployees}</div>
               ) : (
                 openProject.employees.map((employee) => {
-                  const employeeAllTasks = openProject.tasks.filter(
+                  const employeeTasks = openProject.tasks.filter(
                     (task) =>
                       task.employeeId === employee.id ||
                       (task.assignees ?? []).some((a) => a.id === employee.id),
-                  )
-                  const employeeTasks = employeeAllTasks.filter((task) =>
-                    taskView === 'completed' ? task.status === 'Done' : task.status !== 'Done',
                   )
                   const isFormOpen = taskEmployeeId === employee.id
 
@@ -1031,7 +1197,7 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                       </div>
 
                       {employeeTasks.length === 0 ? (
-                        <p className="employee-task-empty">{taskView === 'completed' ? ((d as Record<string, string>).noCompletedTasks ?? d.taskNoTasks) : d.taskNoTasks}</p>
+                        <p className="employee-task-empty">{d.taskNoTasks}</p>
                       ) : (
                         <ul className="task-list">
                           {employeeTasks.map((task) => (
@@ -1176,6 +1342,35 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                 })
               )}
             </div>
+
+            {openProject.files && openProject.files.length > 0 && (
+              <div className="mission-files-box" style={{ marginTop: '16px' }}>
+                <span className="mission-detail-label">
+                  {d.projectFilesTitle} ({openProject.files.length})
+                </span>
+                <div className="mission-files-list">
+                  {openProject.files.map((file) => (
+                    <div key={file.id} className="mission-file-row">
+                      <span>{file.fileName}</span>
+                      <button
+                        type="button"
+                        className="table-btn"
+                        onClick={() =>
+                          void downloadProjectFileApi(
+                            token,
+                            openProject.id,
+                            file.id,
+                            file.fileName,
+                          )
+                        }
+                      >
+                        {t.missions.downloadFile}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

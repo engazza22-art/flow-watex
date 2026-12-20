@@ -6,6 +6,7 @@ import {
   addMissionNoteApi,
   addMissionTaskApi,
   ApiError,
+  convertMissionToProjectApi,
   createMissionApi,
   downloadMissionFileApi,
   fetchMissionsApi,
@@ -133,8 +134,27 @@ export function MissionsPage({
     Record<string, { clientName: string; clientContact: string }>
   >({})
   const [savingClientMissionId, setSavingClientMissionId] = useState<string | null>(null)
+  const [convertingMissionId, setConvertingMissionId] = useState<string | null>(null)
+  const [openMissionId, setOpenMissionId] = useState<string | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const openMission = useMemo(
+    () => (openMissionId ? missions.find((row) => row.id === openMissionId) ?? null : null),
+    [missions, openMissionId],
+  )
+
+  useEffect(() => {
+    if (!openMissionId) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpenMissionId(null)
+        setEditingClientMissionId(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [openMissionId])
 
   const showApiError = useCallback(
     (error: unknown) => {
@@ -178,6 +198,26 @@ export function MissionsPage({
   useEffect(() => {
     void loadMissions()
   }, [loadMissions])
+
+  useEffect(() => {
+    const pendingId = sessionStorage.getItem('flow_open_mission_id')
+    if (pendingId && missions.some((item) => item.id === pendingId)) {
+      sessionStorage.removeItem('flow_open_mission_id')
+      setOpenMissionId(pendingId)
+    }
+  }, [missions])
+
+  useEffect(() => {
+    const onOpenMissionEvent = (event: Event) => {
+      const custom = event as CustomEvent<string>
+      if (custom.detail) {
+        sessionStorage.removeItem('flow_open_mission_id')
+        setOpenMissionId(custom.detail)
+      }
+    }
+    window.addEventListener('flow:open-mission', onOpenMissionEvent)
+    return () => window.removeEventListener('flow:open-mission', onOpenMissionEvent)
+  }, [])
 
   useEffect(() => {
     if (!token || !isManagement) return
@@ -479,6 +519,23 @@ export function MissionsPage({
     }
   }
 
+  const handleConvertToProject = async (missionId: string) => {
+    if (!token) return
+    setConvertingMissionId(missionId)
+    setFeedback(null)
+    try {
+      const { mission: updatedMission } = await convertMissionToProjectApi(token, missionId)
+      setMissions((prev) =>
+        prev.map((row) => (row.id === updatedMission.id ? updatedMission : row)),
+      )
+      setFeedback({ kind: 'success', text: m.convertedToProjectSuccess })
+    } catch (error) {
+      showApiError(error)
+    } finally {
+      setConvertingMissionId(null)
+    }
+  }
+
   const statusLabel = (status: MissionStatus) => m.statusLabels[status]
 
   const renderFiles = (mission: Mission) => {
@@ -504,294 +561,390 @@ export function MissionsPage({
     )
   }
 
-  const renderMissionCard = (mission: Mission) => (
-    <article className="mission-item-card" key={mission.id}>
-      <div className="mission-item-head">
-        <div className="mission-item-title-wrap">
-          <div className="mission-item-badges">
-            <span className={`mission-status-badge status-${mission.status.toLowerCase()}`}>
-              {statusLabel(mission.status)}
-            </span>
-            {mission.projectName && <span className="mission-project-pill">{mission.projectName}</span>}
-          </div>
-          <h3>{mission.title}</h3>
-          <span className="missions-brief-date">
-            {formatDateTime(mission.scheduledAt, lang)}
-          </span>
-        </div>
-
-        {(isManagement || mission.status === 'Scheduled' || mission.status === 'InProgress') && (
-          <div className="mission-item-status-control">
-            <label>
-              {m.updateStatusLabel}
-              <select
-                value={mission.status}
-                onChange={(event) =>
-                  void handleStatusChange(mission.id, event.target.value as MissionStatus)
-                }
-              >
-                {isManagement ? (
-                  MISSION_STATUS_OPTIONS.map((status) => (
-                    <option key={status} value={status}>
-                      {statusLabel(status)}
-                    </option>
-                  ))
-                ) : (
-                  <>
-                    {mission.status === 'Scheduled' && (
-                      <option value="Scheduled" disabled>
-                        {statusLabel('Scheduled')}
-                      </option>
-                    )}
-                    <option value="InProgress">{statusLabel('InProgress')}</option>
-                    <option value="Completed">{statusLabel('Completed')}</option>
-                  </>
-                )}
-              </select>
-            </label>
-          </div>
-        )}
+  const renderCompactMissionCard = (mission: Mission) => (
+    <button
+      type="button"
+      className="mission-compact-card"
+      key={mission.id}
+      onClick={() => {
+        setEditingClientMissionId(null)
+        setOpenMissionId(mission.id)
+      }}
+    >
+      <div className="mission-compact-head">
+        <h3>{mission.title}</h3>
+        <span className={`mission-status-badge status-${mission.status.toLowerCase()}`}>
+          {statusLabel(mission.status)}
+        </span>
       </div>
 
-      <div className="mission-item-details-grid">
-        <div className="mission-detail-cell">
+      <div className="mission-compact-meta">
+        <div className="mission-compact-row">
           <span className="mission-detail-label">{m.labelEmployee}</span>
-          <strong>
-            {mission.employeeName}
-            {mission.employeeDepartment && (
-              <span className="mission-dept"> ({mission.employeeDepartment})</span>
-            )}
-          </strong>
+          <strong>{mission.employeeName}</strong>
         </div>
-        <div className="mission-detail-cell">
+        <div className="mission-compact-row">
           <span className="mission-detail-label">{m.labelLocation}</span>
           <strong>{mission.location}</strong>
         </div>
-        <div className="mission-detail-cell">
+        <div className="mission-compact-row">
           <span className="mission-detail-label">{m.labelTime}</span>
           <strong>{formatDateTime(mission.scheduledAt, lang)}</strong>
         </div>
-        <div className="mission-detail-cell">
-          <span className="mission-detail-label">{m.labelClient}</span>
-          <strong>{mission.clientName || '—'}</strong>
-        </div>
-        <div className="mission-detail-cell">
+        <div className="mission-compact-row">
           <span className="mission-detail-label">{m.labelContact}</span>
-          <div className="mission-contact-actions">
-            <strong dir="auto">{mission.clientContact}</strong>
-            <div className="mission-contact-links">
-              <button
-                type="button"
-                className="table-btn"
-                onClick={() => void handleCopyContact(mission.id, mission.clientContact)}
-              >
-                {copiedMissionId === mission.id ? m.copiedContact : m.copyContact}
-              </button>
-              <button
-                type="button"
-                className="table-btn"
-                onClick={() => handleToggleClientEdit(mission)}
-              >
-                {m.editClientContactBtn}
-              </button>
-            </div>
-          </div>
+          <strong dir="auto">{mission.clientContact}</strong>
         </div>
       </div>
 
-      {editingClientMissionId === mission.id && (
-        <div className="mission-client-edit-box">
-          <div className="missions-form-grid">
-            <label className="missions-field">
-              <span>{m.fieldClientName}</span>
-              <input
-                type="text"
-                value={clientDrafts[mission.id]?.clientName ?? ''}
-                placeholder={m.fieldClientNamePlaceholder}
-                onChange={(event) =>
-                  setClientDrafts((prev) => ({
-                    ...prev,
-                    [mission.id]: {
-                      clientName: event.target.value,
-                      clientContact: prev[mission.id]?.clientContact ?? '',
-                    },
-                  }))
-                }
-              />
-            </label>
-            <label className="missions-field">
-              <span>{m.fieldClientContact}</span>
-              <input
-                type="text"
-                value={clientDrafts[mission.id]?.clientContact ?? ''}
-                placeholder={m.fieldClientContactPlaceholder}
-                onChange={(event) =>
-                  setClientDrafts((prev) => ({
-                    ...prev,
-                    [mission.id]: {
-                      clientName: prev[mission.id]?.clientName ?? '',
-                      clientContact: event.target.value,
-                    },
-                  }))
-                }
-              />
-            </label>
+      <div className="mission-compact-foot">
+        <span className="mission-compact-open-hint">{m.openMissionDetails}</span>
+      </div>
+    </button>
+  )
+
+  const renderMissionDetailModal = (mission: Mission) => (
+    <div
+      className="modal-backdrop mission-detail-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={mission.title}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
+          setOpenMissionId(null)
+          setEditingClientMissionId(null)
+        }
+      }}
+    >
+      <article className="modal-card mission-detail-modal">
+        <div className="mission-item-head">
+          <div className="mission-item-title-wrap">
+            <div className="mission-item-badges">
+              <span className={`mission-status-badge status-${mission.status.toLowerCase()}`}>
+                {statusLabel(mission.status)}
+              </span>
+              {mission.projectName && (
+                <span className="mission-project-pill">{mission.projectName}</span>
+              )}
+            </div>
+            <h3>{mission.title}</h3>
+            <span className="missions-brief-date">
+              {formatDateTime(mission.scheduledAt, lang)}
+            </span>
           </div>
-          <div className="mission-brief-edit-actions">
+
+          <div className="mission-detail-modal-actions">
+            {(isManagement || mission.status === 'Scheduled' || mission.status === 'InProgress') && (
+              <div className="mission-item-status-control">
+                <label>
+                  {m.updateStatusLabel}
+                  <select
+                    value={mission.status}
+                    onChange={(event) =>
+                      void handleStatusChange(mission.id, event.target.value as MissionStatus)
+                    }
+                  >
+                    {isManagement ? (
+                      MISSION_STATUS_OPTIONS.map((status) => (
+                        <option key={status} value={status}>
+                          {statusLabel(status)}
+                        </option>
+                      ))
+                    ) : (
+                      <>
+                        {mission.status === 'Scheduled' && (
+                          <option value="Scheduled" disabled>
+                            {statusLabel('Scheduled')}
+                          </option>
+                        )}
+                        <option value="InProgress">{statusLabel('InProgress')}</option>
+                        <option value="Completed">{statusLabel('Completed')}</option>
+                      </>
+                    )}
+                  </select>
+                </label>
+              </div>
+            )}
             <button
               type="button"
               className="ghost-btn"
-              disabled={savingClientMissionId === mission.id}
-              onClick={() => setEditingClientMissionId(null)}
+              onClick={() => {
+                setOpenMissionId(null)
+                setEditingClientMissionId(null)
+              }}
             >
-              {t.dashboard.modalCancel}
+              {m.closeMissionDetails}
             </button>
+          </div>
+        </div>
+
+        <div className="mission-item-details-grid">
+          <div className="mission-detail-cell">
+            <span className="mission-detail-label">{m.labelEmployee}</span>
+            <strong>
+              {mission.employeeName}
+              {mission.employeeDepartment && (
+                <span className="mission-dept"> ({mission.employeeDepartment})</span>
+              )}
+            </strong>
+          </div>
+          <div className="mission-detail-cell">
+            <span className="mission-detail-label">{m.labelLocation}</span>
+            <strong>{mission.location}</strong>
+          </div>
+          <div className="mission-detail-cell">
+            <span className="mission-detail-label">{m.labelTime}</span>
+            <strong>{formatDateTime(mission.scheduledAt, lang)}</strong>
+          </div>
+        </div>
+
+        <div className="mission-contact-card">
+          <div className="mission-contact-card-head">
+            <span className="mission-detail-label">{m.contactSectionTitle}</span>
             <button
               type="button"
-              className="primary-btn emp-notify-open-btn"
-              disabled={savingClientMissionId === mission.id}
-              onClick={() => void handleSaveClientContact(mission.id)}
+              className="table-btn"
+              onClick={() => handleToggleClientEdit(mission)}
             >
-              {savingClientMissionId === mission.id
-                ? m.savingClientContact
-                : m.saveClientContactBtn}
+              {m.editClientContactBtn}
+            </button>
+          </div>
+          <div className="mission-contact-grid">
+            <div className="mission-detail-cell">
+              <span className="mission-detail-label">{m.labelClient}</span>
+              <strong>{mission.clientName || '—'}</strong>
+            </div>
+            <div className="mission-detail-cell">
+              <span className="mission-detail-label">{m.labelContact}</span>
+              <div className="mission-contact-value-row">
+                <strong dir="auto">{mission.clientContact || '—'}</strong>
+                {mission.clientContact && (
+                  <button
+                    type="button"
+                    className="table-btn"
+                    onClick={() => void handleCopyContact(mission.id, mission.clientContact)}
+                  >
+                    {copiedMissionId === mission.id ? m.copiedContact : m.copyContact}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {editingClientMissionId === mission.id && (
+          <div className="mission-client-edit-box">
+            <div className="missions-form-grid">
+              <label className="missions-field">
+                <span>{m.fieldClientName}</span>
+                <input
+                  type="text"
+                  value={clientDrafts[mission.id]?.clientName ?? ''}
+                  placeholder={m.fieldClientNamePlaceholder}
+                  onChange={(event) =>
+                    setClientDrafts((prev) => ({
+                      ...prev,
+                      [mission.id]: {
+                        clientName: event.target.value,
+                        clientContact: prev[mission.id]?.clientContact ?? '',
+                      },
+                    }))
+                  }
+                />
+              </label>
+              <label className="missions-field">
+                <span>{m.fieldClientContact}</span>
+                <input
+                  type="text"
+                  value={clientDrafts[mission.id]?.clientContact ?? ''}
+                  placeholder={m.fieldClientContactPlaceholder}
+                  onChange={(event) =>
+                    setClientDrafts((prev) => ({
+                      ...prev,
+                      [mission.id]: {
+                        clientName: prev[mission.id]?.clientName ?? '',
+                        clientContact: event.target.value,
+                      },
+                    }))
+                  }
+                />
+              </label>
+            </div>
+            <div className="mission-brief-edit-actions">
+              <button
+                type="button"
+                className="ghost-btn"
+                disabled={savingClientMissionId === mission.id}
+                onClick={() => setEditingClientMissionId(null)}
+              >
+                {t.dashboard.modalCancel}
+              </button>
+              <button
+                type="button"
+                className="primary-btn emp-notify-open-btn"
+                disabled={savingClientMissionId === mission.id}
+                onClick={() => void handleSaveClientContact(mission.id)}
+              >
+                {savingClientMissionId === mission.id
+                  ? m.savingClientContact
+                  : m.saveClientContactBtn}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {mission.brief && (
+          <div className="mission-brief-box">
+            <span className="mission-detail-label">{m.labelBrief}</span>
+            <p>{mission.brief}</p>
+          </div>
+        )}
+
+        <div className="mission-tasks-box">
+          <span className="mission-detail-label">
+            {m.missionTasksTitle} ({mission.tasks.length})
+          </span>
+          {mission.tasks.length === 0 ? (
+            <span className="missions-no-files">{m.noMissionTasks}</span>
+          ) : (
+            <div className="mission-task-list">
+              {mission.tasks.map((task) => (
+                <div
+                  key={task.id}
+                  className={`mission-task-row ${task.isCompleted ? 'done' : ''}`}
+                >
+                  <label className="mission-task-check">
+                    <input
+                      type="checkbox"
+                      checked={task.isCompleted}
+                      disabled={togglingTaskId === task.id}
+                      onChange={(event) =>
+                        void handleToggleMissionTask(mission.id, task.id, event.target.checked)
+                      }
+                    />
+                    <span>{task.title}</span>
+                  </label>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="mission-task-add-row">
+            <input
+              type="text"
+              value={taskDrafts[mission.id] ?? ''}
+              placeholder={m.missionTaskPlaceholder}
+              onChange={(event) =>
+                setTaskDrafts((prev) => ({ ...prev, [mission.id]: event.target.value }))
+              }
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void handleAddMissionTask(mission.id)
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="table-btn"
+              disabled={addingTaskMissionId === mission.id}
+              onClick={() => void handleAddMissionTask(mission.id)}
+            >
+              {addingTaskMissionId === mission.id ? m.addingMissionTask : m.addMissionTaskBtn}
             </button>
           </div>
         </div>
-      )}
 
-      {mission.brief && (
-        <div className="mission-brief-box">
-          <span className="mission-detail-label">{m.labelBrief}</span>
-          <p>{mission.brief}</p>
-        </div>
-      )}
-
-      <div className="mission-tasks-box">
-        <span className="mission-detail-label">
-          {m.missionTasksTitle} ({mission.tasks.length})
-        </span>
-        {mission.tasks.length === 0 ? (
-          <span className="missions-no-files">{m.noMissionTasks}</span>
-        ) : (
-          <div className="mission-task-list">
-            {mission.tasks.map((task) => (
-              <div
-                key={task.id}
-                className={`mission-task-row ${task.isCompleted ? 'done' : ''}`}
-              >
-                <label className="mission-task-check">
-                  <input
-                    type="checkbox"
-                    checked={task.isCompleted}
-                    disabled={togglingTaskId === task.id}
-                    onChange={(event) =>
-                      void handleToggleMissionTask(mission.id, task.id, event.target.checked)
-                    }
-                  />
-                  <span>{task.title}</span>
-                </label>
-                {task.addedByName && <span className="mission-task-by">{task.addedByName}</span>}
-              </div>
-            ))}
-          </div>
-        )}
-        <div className="mission-task-add-row">
-          <input
-            type="text"
-            value={taskDrafts[mission.id] ?? ''}
-            placeholder={m.missionTaskPlaceholder}
-            onChange={(event) =>
-              setTaskDrafts((prev) => ({ ...prev, [mission.id]: event.target.value }))
-            }
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                void handleAddMissionTask(mission.id)
-              }
-            }}
-          />
-          <button
-            type="button"
-            className="table-btn"
-            disabled={addingTaskMissionId === mission.id}
-            onClick={() => void handleAddMissionTask(mission.id)}
-          >
-            {addingTaskMissionId === mission.id ? m.addingMissionTask : m.addMissionTaskBtn}
-          </button>
-        </div>
-      </div>
-
-      <div className="mission-notes-box">
-        <span className="mission-detail-label">
-          {m.missionLogNotesTitle} ({mission.notes.length})
-        </span>
-        {mission.notes.length === 0 ? (
-          <span className="missions-no-files">{m.noMissionNotes}</span>
-        ) : (
-          <div className="mission-notes-list">
-            {mission.notes.map((note) => (
-              <div key={note.id} className="mission-note-item">
-                <div className="mission-note-head">
-                  <strong>{note.authorName || '-'}</strong>
-                  <span>{formatDateTime(note.createdAtUtc, lang)}</span>
+        <div className="mission-notes-box">
+          <span className="mission-detail-label">
+            {m.missionLogNotesTitle} ({mission.notes.length})
+          </span>
+          {mission.notes.length === 0 ? (
+            <span className="missions-no-files">{m.noMissionNotes}</span>
+          ) : (
+            <div className="mission-notes-list">
+              {mission.notes.map((note) => (
+                <div key={note.id} className="mission-note-item">
+                  <div className="mission-note-head">
+                    <strong>{note.authorName || '-'}</strong>
+                    <span>{formatDateTime(note.createdAtUtc, lang)}</span>
+                  </div>
+                  <p>{note.content}</p>
                 </div>
-                <p>{note.content}</p>
-              </div>
-            ))}
-          </div>
-        )}
-        <div className="mission-task-add-row">
-          <input
-            type="text"
-            value={noteDrafts[mission.id] ?? ''}
-            placeholder={m.missionLogNotePlaceholder}
-            onChange={(event) =>
-              setNoteDrafts((prev) => ({ ...prev, [mission.id]: event.target.value }))
-            }
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                void handleAddMissionNote(mission.id)
-              }
-            }}
-          />
-          <button
-            type="button"
-            className="table-btn"
-            disabled={addingNoteMissionId === mission.id}
-            onClick={() => void handleAddMissionNote(mission.id)}
-          >
-            {addingNoteMissionId === mission.id ? m.addingMissionNote : m.addMissionNoteBtn}
-          </button>
-        </div>
-      </div>
-
-      <div className="mission-files-footer">
-        <div className="mission-files-header">
-          <span className="mission-detail-label">{m.labelFiles}</span>
-          <>
+              ))}
+            </div>
+          )}
+          <div className="mission-task-add-row">
             <input
-              id={`mission-extra-files-${mission.id}`}
-              type="file"
-              multiple
-              className="missions-hidden-input"
-              onChange={(event) => {
-                void handleAttachFiles(mission.id, Array.from(event.target.files ?? []))
-                event.target.value = ''
+              type="text"
+              value={noteDrafts[mission.id] ?? ''}
+              placeholder={m.missionLogNotePlaceholder}
+              onChange={(event) =>
+                setNoteDrafts((prev) => ({ ...prev, [mission.id]: event.target.value }))
+              }
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void handleAddMissionNote(mission.id)
+                }
               }}
             />
-            <label
-              htmlFor={`mission-extra-files-${mission.id}`}
-              className="ghost-btn missions-upload-inline"
+            <button
+              type="button"
+              className="table-btn"
+              disabled={addingNoteMissionId === mission.id}
+              onClick={() => void handleAddMissionNote(mission.id)}
             >
-              {uploadingMissionId === mission.id ? m.uploadingMoreFiles : m.attachMoreFiles}
-            </label>
-          </>
+              {addingNoteMissionId === mission.id ? m.addingMissionNote : m.addMissionNoteBtn}
+            </button>
+          </div>
         </div>
-        {renderFiles(mission)}
-      </div>
-    </article>
+
+        <div className="mission-files-footer">
+          <div className="mission-files-header">
+            <span className="mission-detail-label">{m.labelFiles}</span>
+            <>
+              <input
+                id={`mission-extra-files-${mission.id}`}
+                type="file"
+                multiple
+                className="missions-hidden-input"
+                onChange={(event) => {
+                  void handleAttachFiles(mission.id, Array.from(event.target.files ?? []))
+                  event.target.value = ''
+                }}
+              />
+              <label
+                htmlFor={`mission-extra-files-${mission.id}`}
+                className="ghost-btn missions-upload-inline"
+              >
+                {uploadingMissionId === mission.id ? m.uploadingMoreFiles : m.attachMoreFiles}
+              </label>
+            </>
+          </div>
+          {renderFiles(mission)}
+        </div>
+
+        <div className="mission-modal-footer">
+          {mission.projectName && (
+            <span className="mission-project-tag">
+              {m.linkedProjectLabel} {mission.projectName}
+            </span>
+          )}
+          <button
+            type="button"
+            className="primary-btn"
+            disabled={Boolean(mission.projectId) || convertingMissionId === mission.id}
+            onClick={() => void handleConvertToProject(mission.id)}
+          >
+            {mission.projectId
+              ? m.convertedToProjectBtn
+              : convertingMissionId === mission.id
+                ? m.convertingToProject
+                : m.convertToProjectBtn}
+          </button>
+        </div>
+      </article>
+    </div>
   )
 
   return (
@@ -1081,33 +1234,8 @@ export function MissionsPage({
                   {pastMissions.length === 0 ? (
                     <p className="missions-muted-empty">{m.pastBriefEmpty}</p>
                   ) : (
-                    <div className="missions-brief-grid">
-                      {pastMissions.map((mission) => (
-                        <article className="missions-brief-card" key={mission.id}>
-                          <div className="missions-brief-card-top">
-                            <span className={`mission-status-badge status-${mission.status.toLowerCase()}`}>
-                              {statusLabel(mission.status)}
-                            </span>
-                            <span className="missions-brief-date">
-                              {formatDateTime(mission.scheduledAt, lang)}
-                            </span>
-                          </div>
-                          <h3>{mission.title}</h3>
-                          <div className="missions-brief-meta">
-                            <span>{m.labelEmployee} {mission.employeeName}</span>
-                            <span>{m.labelLocation} {mission.location}</span>
-                            <span>{m.labelClient} {mission.clientName || '—'}</span>
-                            <span>{m.labelContact} {mission.clientContact}</span>
-                          </div>
-                          {mission.brief && <p className="missions-brief-text">{mission.brief}</p>}
-                          <div className="mission-files-header">
-                            <span className="mission-detail-label">
-                              {m.labelFiles} ({mission.files.length})
-                            </span>
-                          </div>
-                          {renderFiles(mission)}
-                        </article>
-                      ))}
+                    <div className="missions-compact-grid">
+                      {pastMissions.map(renderCompactMissionCard)}
                     </div>
                   )}
                 </section>
@@ -1153,12 +1281,16 @@ export function MissionsPage({
                   {isManagement ? m.emptyFiltered : m.employeeMissionsEmpty}
                 </p>
               ) : (
-                <div className="missions-card-list">{filteredMissions.map(renderMissionCard)}</div>
+                <div className="missions-compact-grid">
+                  {filteredMissions.map(renderCompactMissionCard)}
+                </div>
               )}
             </section>
           </>
         )}
       </main>
+
+      {openMission && renderMissionDetailModal(openMission)}
     </div>
   )
 }

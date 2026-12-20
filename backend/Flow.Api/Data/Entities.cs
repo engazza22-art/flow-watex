@@ -16,9 +16,30 @@ public sealed class ProjectRecord
     public Guid CreatedById { get; set; }
     public string CreatedByName { get; set; } = string.Empty;
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+    public bool IsApproved { get; set; } = true;
+    public Guid? ApprovedById { get; set; }
+    public string ApprovedByName { get; set; } = string.Empty;
+    public DateTime? ApprovedAtUtc { get; set; }
 
     public List<ProjectEmployeeRecord> Employees { get; set; } = [];
     public List<ProjectTaskRecord> Tasks { get; set; } = [];
+    public List<ProjectFileRecord> Files { get; set; } = [];
+}
+
+/// <summary>
+/// Metadata for a project file stored under App_Data/projects.
+/// </summary>
+public sealed class ProjectFileRecord
+{
+    public Guid Id { get; set; }
+    public Guid ProjectId { get; set; }
+    public string FileName { get; set; } = string.Empty;
+    public string StoredFileName { get; set; } = string.Empty;
+    public string ContentType { get; set; } = "application/octet-stream";
+    public long SizeBytes { get; set; }
+    public DateTime UploadedAtUtc { get; set; } = DateTime.UtcNow;
+
+    public ProjectRecord? Project { get; set; }
 }
 
 /// <summary>
@@ -56,6 +77,23 @@ public sealed class ProjectTaskRecord
     public ProjectRecord? Project { get; set; }
     public List<ProjectTaskEmployeeRecord> Assignees { get; set; } = [];
     public List<TaskDailyReportRecord> DailyReports { get; set; } = [];
+    public List<TaskCommentRecord> Comments { get; set; } = [];
+}
+
+/// <summary>
+/// Comment or priority directive added by management on a project task.
+/// </summary>
+public sealed class TaskCommentRecord
+{
+    public Guid Id { get; set; }
+    public Guid TaskId { get; set; }
+    public Guid AuthorId { get; set; }
+    public string AuthorName { get; set; } = string.Empty;
+    public string Priority { get; set; } = "Normal";
+    public string Content { get; set; } = string.Empty;
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    public ProjectTaskRecord? Task { get; set; }
 }
 
 /// <summary>
@@ -70,6 +108,10 @@ public sealed class TaskDailyReportRecord
     public DateTime ReportDate { get; set; }
     public int CompletionPercent { get; set; }
     public string Summary { get; set; } = string.Empty;
+    public bool IsApproved { get; set; }
+    public Guid? ApprovedById { get; set; }
+    public string ApprovedByName { get; set; } = string.Empty;
+    public DateTime? ApprovedAtUtc { get; set; }
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
 
     public ProjectTaskRecord? Task { get; set; }

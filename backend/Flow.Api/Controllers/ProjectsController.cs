@@ -38,7 +38,8 @@ public sealed class ProjectsController(ProjectStore projectStore, UserStore user
         List<ProjectTask> tasks = project.Tasks
             .Where(task =>
                 task.EmployeeId == userId ||
-                task.Assignees.Any(assignee => assignee.Id == userId))
+                task.Assignees.Any(assignee => assignee.Id == userId) ||
+                (task.EmployeeId == Guid.Empty && task.Assignees.Count == 0))
             .ToList();
 
         return new Project
@@ -53,10 +54,43 @@ public sealed class ProjectsController(ProjectStore projectStore, UserStore user
             DeliveryDate = project.DeliveryDate,
             Employees = project.Employees,
             Tasks = tasks,
+            Files = project.Files,
             CreatedById = project.CreatedById,
             CreatedByName = project.CreatedByName,
-            CreatedAtUtc = project.CreatedAtUtc
+            CreatedAtUtc = project.CreatedAtUtc,
+            IsApproved = project.IsApproved,
+            ApprovedById = project.ApprovedById,
+            ApprovedByName = project.ApprovedByName,
+            ApprovedAtUtc = project.ApprovedAtUtc
         };
+    }
+
+    [HttpGet("{projectId:guid}/files/{fileId:guid}")]
+    public async Task<IActionResult> DownloadFile(Guid projectId, Guid fileId)
+    {
+        IReadOnlyList<Project> projects = await projectStore.GetAllAsync();
+        Project? project = projects.FirstOrDefault(p => p.Id == projectId);
+        if (project is null)
+        {
+            return NotFound(new { code = "PROJECT_NOT_FOUND", message = "Project not found." });
+        }
+
+        if (!User.IsInRole(UserRoles.Management))
+        {
+            if (!Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out Guid userId) ||
+                !project.Employees.Any(e => e.Id == userId))
+            {
+                return Forbid();
+            }
+        }
+
+        (Data.ProjectFileRecord? meta, string? diskPath) = await projectStore.GetFileAsync(projectId, fileId);
+        if (meta is null || diskPath is null)
+        {
+            return NotFound(new { code = "PROJECT_FILE_NOT_FOUND", message = "Project file not found." });
+        }
+
+        return PhysicalFile(diskPath, meta.ContentType, meta.FileName);
     }
 
     [HttpPost]
@@ -100,9 +134,11 @@ public sealed class ProjectsController(ProjectStore projectStore, UserStore user
         }
 
         string createdByName =
-            User.FindFirstValue("full_name") ??
-            User.FindFirstValue(ClaimTypes.Name) ??
-            string.Empty;
+            !string.IsNullOrWhiteSpace(request.CreatedByName)
+                ? request.CreatedByName.Trim()
+                : User.FindFirstValue("full_name") ??
+                  User.FindFirstValue(ClaimTypes.Name) ??
+                  string.Empty;
 
         string department = User.FindFirstValue("department") ?? string.Empty;
 
@@ -151,6 +187,24 @@ public sealed class ProjectsController(ProjectStore projectStore, UserStore user
 
         ProjectDto dto = ProjectDto.FromProject(project);
         return CreatedAtAction(nameof(GetAll), new { id = dto.Id }, dto);
+    }
+
+    [HttpPost("{id:guid}/approve")]
+    [Authorize(Roles = UserRoles.Management)]
+    public async Task<IActionResult> ApproveProject(Guid id)
+    {
+        (Guid? actorId, string actorUsername) = CurrentActor();
+        string actorFullName = User.FindFirstValue("full_name") ?? actorUsername;
+
+        (Project? project, string? error) =
+            await projectStore.ApproveProjectAsync(id, actorId, actorUsername, actorFullName);
+
+        if (error == "PROJECT_NOT_FOUND" || project is null)
+        {
+            return NotFound(new { code = "PROJECT_NOT_FOUND", message = "Project not found." });
+        }
+
+        return Ok(ProjectDto.FromProject(project));
     }
 
     [HttpPost("{id:guid}/employees")]
@@ -378,6 +432,152 @@ public sealed class ProjectsController(ProjectStore projectStore, UserStore user
         }
 
         return Ok(ProjectTaskDto.FromTask(task));
+    }
+
+    [HttpPost("{id:guid}/tasks/{taskId:guid}/reports/{reportId:guid}/approve")]
+    [Authorize(Roles = UserRoles.Management)]
+    public async Task<IActionResult> ApproveTaskDailyReport(Guid id, Guid taskId, Guid reportId)
+    {
+        if (!Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out Guid approverId))
+        {
+            return Unauthorized();
+        }
+
+        (Guid? actorId, string actorUsername) = CurrentActor();
+        string approverName =
+            User.FindFirstValue("full_name") ??
+            (string.IsNullOrWhiteSpace(actorUsername) ? "Management" : actorUsername);
+
+        (ProjectTask? task, string? error) = await projectStore.ApproveTaskDailyReportAsync(
+            id,
+            taskId,
+            reportId,
+            approverId,
+            approverName,
+            actorId,
+            actorUsername);
+
+        if (error == "PROJECT_NOT_FOUND")
+        {
+            return NotFound(new { code = error, message = "Project not found." });
+        }
+
+        if (error == "TASK_NOT_FOUND")
+        {
+            return NotFound(new { code = error, message = "Task not found." });
+        }
+
+        if (error == "REPORT_NOT_FOUND")
+        {
+            return NotFound(new { code = error, message = "Daily report not found." });
+        }
+
+        if (error == "REPORT_NOT_COMPLETE")
+        {
+            return BadRequest(new
+            {
+                code = error,
+                message = "Only 100% completion reports require management approval."
+            });
+        }
+
+        if (task is null)
+        {
+            return BadRequest(new
+            {
+                code = "REPORT_APPROVE_FAILED",
+                message = "Could not approve the daily report."
+            });
+        }
+
+        return Ok(ProjectTaskDto.FromTask(task));
+    }
+
+    [HttpPost("{id:guid}/tasks/{taskId:guid}/comments")]
+    [Authorize(Roles = UserRoles.Management)]
+    public async Task<IActionResult> AddTaskComment(
+        Guid id,
+        Guid taskId,
+        [FromBody] CreateTaskCommentRequest request)
+    {
+        if (!Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out Guid authorId))
+        {
+            return Unauthorized();
+        }
+
+        (Guid? actorId, string actorUsername) = CurrentActor();
+        string authorName =
+            User.FindFirstValue("full_name") ??
+            (string.IsNullOrWhiteSpace(actorUsername) ? "Management" : actorUsername);
+
+        (ProjectTask? task, string? error) = await projectStore.AddTaskCommentAsync(
+            id,
+            taskId,
+            authorId,
+            authorName,
+            request,
+            actorId,
+            actorUsername);
+
+        if (error == "PROJECT_NOT_FOUND")
+        {
+            return NotFound(new { code = error, message = "Project not found." });
+        }
+
+        if (error == "TASK_NOT_FOUND")
+        {
+            return NotFound(new { code = error, message = "Task not found." });
+        }
+
+        if (error == "INVALID_COMMENT_CONTENT")
+        {
+            return BadRequest(new
+            {
+                code = error,
+                message = "Comment content is required."
+            });
+        }
+
+        if (task is null)
+        {
+            return BadRequest(new
+            {
+                code = "TASK_COMMENT_FAILED",
+                message = "Could not save the comment."
+            });
+        }
+
+        return Ok(ProjectTaskDto.FromTask(task));
+    }
+
+    [HttpPatch("{id:guid}/tasks/{taskId:guid}/assignees")]
+    [Authorize(Roles = UserRoles.Management)]
+    public async Task<IActionResult> UpdateTaskAssignees(
+        Guid id,
+        Guid taskId,
+        [FromBody] UpdateTaskAssigneesRequest request)
+    {
+        (Guid? actorId, string actorUsername) = CurrentActor();
+        string actorFullName = User.FindFirstValue("full_name") ?? actorUsername;
+        (ProjectTask? task, string? error) =
+            await projectStore.UpdateTaskAssigneesAsync(id, taskId, request.EmployeeIds ?? [], actorId, actorUsername, actorFullName);
+
+        if (error == "PROJECT_NOT_FOUND")
+        {
+            return NotFound(new { code = error, message = "Project not found." });
+        }
+
+        if (error == "TASK_NOT_FOUND")
+        {
+            return NotFound(new { code = error, message = "Task not found." });
+        }
+
+        if (error == "EMPLOYEE_NOT_IN_PROJECT")
+        {
+            return BadRequest(new { code = error, message = "Assigned employees must belong to the project." });
+        }
+
+        return Ok(ProjectTaskDto.FromTask(task!));
     }
 
     [HttpPatch("{id:guid}/tasks/{taskId:guid}/status")]

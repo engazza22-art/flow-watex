@@ -428,6 +428,45 @@ public sealed class MissionsController(MissionStore missionStore) : ControllerBa
         return Ok(updated);
     }
 
+    [HttpPost("{id:guid}/convert-to-project")]
+    public async Task<IActionResult> ConvertToProject(Guid id)
+    {
+        MissionDto? existing = await missionStore.GetByIdAsync(id);
+        if (existing is null)
+        {
+            return NotFound(new { code = "MISSION_NOT_FOUND", message = "Mission not found." });
+        }
+
+        if (!User.IsInRole(UserRoles.Management))
+        {
+            if (!Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out Guid userId) ||
+                existing.EmployeeId != userId)
+            {
+                return Forbid();
+            }
+        }
+
+        (Guid? actorId, string actorUsername) = CurrentActor();
+        string fullName = User.FindFirstValue("full_name") ?? actorUsername;
+        string department = User.FindFirstValue("department") ?? string.Empty;
+
+        bool isManagement = User.IsInRole(UserRoles.Management);
+        (ProjectDto? project, MissionDto? mission, string? error) = await missionStore.ConvertToProjectAsync(
+            id, actorId, actorUsername, fullName, department, isManagement);
+
+        if (error == "MISSION_ALREADY_CONVERTED")
+        {
+            return Conflict(new { code = error, message = "Mission has already been converted to a project." });
+        }
+
+        if (error == "MISSION_NOT_FOUND" || project is null || mission is null)
+        {
+            return NotFound(new { code = "MISSION_NOT_FOUND", message = "Mission not found." });
+        }
+
+        return Ok(new { project, mission });
+    }
+
     private async Task<(string? FullPath, MissionFileMeta? Meta)> GetFileMetaAsync(Guid missionId, Guid fileId)
     {
         (string? path, Data.MissionFileRecord? rec) = await missionStore.GetFilePathAsync(missionId, fileId);

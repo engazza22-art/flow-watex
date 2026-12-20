@@ -160,6 +160,45 @@ public static class FlowDbSeeder
 
         await db.Database.ExecuteSqlRawAsync(
             """
+            IF COL_LENGTH('Projects', 'IsApproved') IS NULL
+            BEGIN
+                ALTER TABLE [Projects] ADD [IsApproved] bit NOT NULL CONSTRAINT [DF_Projects_IsApproved] DEFAULT(1);
+            END
+            IF COL_LENGTH('Projects', 'ApprovedById') IS NULL
+            BEGIN
+                ALTER TABLE [Projects] ADD [ApprovedById] uniqueidentifier NULL;
+            END
+            IF COL_LENGTH('Projects', 'ApprovedByName') IS NULL
+            BEGIN
+                ALTER TABLE [Projects] ADD [ApprovedByName] nvarchar(120) NOT NULL CONSTRAINT [DF_Projects_ApprovedByName] DEFAULT(N'');
+            END
+            IF COL_LENGTH('Projects', 'ApprovedAtUtc') IS NULL
+            BEGIN
+                ALTER TABLE [Projects] ADD [ApprovedAtUtc] datetime2 NULL;
+            END
+            """);
+
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            IF OBJECT_ID(N'[dbo].[ProjectFiles]', N'U') IS NULL
+            BEGIN
+                CREATE TABLE [dbo].[ProjectFiles](
+                    [Id] uniqueidentifier NOT NULL,
+                    [ProjectId] uniqueidentifier NOT NULL,
+                    [FileName] nvarchar(260) NOT NULL,
+                    [StoredFileName] nvarchar(260) NOT NULL,
+                    [ContentType] nvarchar(120) NOT NULL,
+                    [SizeBytes] bigint NOT NULL,
+                    [UploadedAtUtc] datetime2 NOT NULL CONSTRAINT [DF_ProjectFiles_UploadedAtUtc] DEFAULT (SYSUTCDATETIME()),
+                    CONSTRAINT [PK_ProjectFiles] PRIMARY KEY ([Id]),
+                    CONSTRAINT [FK_ProjectFiles_Projects_ProjectId] FOREIGN KEY ([ProjectId]) REFERENCES [dbo].[Projects]([Id]) ON DELETE CASCADE
+                );
+                CREATE INDEX [IX_ProjectFiles_ProjectId] ON [dbo].[ProjectFiles]([ProjectId]);
+            END
+            """);
+
+        await db.Database.ExecuteSqlRawAsync(
+            """
             IF OBJECT_ID(N'[dbo].[Missions]', N'U') IS NULL
             BEGIN
                 CREATE TABLE [dbo].[Missions](
@@ -288,6 +327,57 @@ public static class FlowDbSeeder
                 );
                 CREATE INDEX [IX_TaskDailyReports_TaskId] ON [dbo].[TaskDailyReports]([TaskId]);
                 CREATE INDEX [IX_TaskDailyReports_TaskId_UserId_ReportDate] ON [dbo].[TaskDailyReports]([TaskId], [UserId], [ReportDate]);
+            END
+            """);
+
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            IF OBJECT_ID(N'[dbo].[TaskComments]', N'U') IS NULL
+            BEGIN
+                CREATE TABLE [dbo].[TaskComments](
+                    [Id] uniqueidentifier NOT NULL,
+                    [TaskId] uniqueidentifier NOT NULL,
+                    [AuthorId] uniqueidentifier NOT NULL,
+                    [AuthorName] nvarchar(120) NOT NULL CONSTRAINT [DF_TaskComments_AuthorName] DEFAULT(N''),
+                    [Priority] nvarchar(32) NOT NULL CONSTRAINT [DF_TaskComments_Priority] DEFAULT(N'Normal'),
+                    [Content] nvarchar(1000) NOT NULL CONSTRAINT [DF_TaskComments_Content] DEFAULT(N''),
+                    [CreatedAtUtc] datetime2 NOT NULL CONSTRAINT [DF_TaskComments_CreatedAtUtc] DEFAULT (SYSUTCDATETIME()),
+                    CONSTRAINT [PK_TaskComments] PRIMARY KEY ([Id]),
+                    CONSTRAINT [FK_TaskComments_ProjectTasks_TaskId] FOREIGN KEY ([TaskId]) REFERENCES [dbo].[ProjectTasks]([Id]) ON DELETE CASCADE
+                );
+                CREATE INDEX [IX_TaskComments_TaskId] ON [dbo].[TaskComments]([TaskId]);
+            END
+            """);
+
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            IF COL_LENGTH('TaskDailyReports', 'IsApproved') IS NULL
+            BEGIN
+                ALTER TABLE [TaskDailyReports] ADD [IsApproved] bit NOT NULL CONSTRAINT [DF_TaskDailyReports_IsApproved] DEFAULT(0);
+            END
+            """);
+
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            IF COL_LENGTH('TaskDailyReports', 'ApprovedById') IS NULL
+            BEGIN
+                ALTER TABLE [TaskDailyReports] ADD [ApprovedById] uniqueidentifier NULL;
+            END
+            """);
+
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            IF COL_LENGTH('TaskDailyReports', 'ApprovedByName') IS NULL
+            BEGIN
+                ALTER TABLE [TaskDailyReports] ADD [ApprovedByName] nvarchar(120) NOT NULL CONSTRAINT [DF_TaskDailyReports_ApprovedByName] DEFAULT(N'');
+            END
+            """);
+
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            IF COL_LENGTH('TaskDailyReports', 'ApprovedAtUtc') IS NULL
+            BEGIN
+                ALTER TABLE [TaskDailyReports] ADD [ApprovedAtUtc] datetime2 NULL;
             END
             """);
     }

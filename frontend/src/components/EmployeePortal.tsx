@@ -3,13 +3,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { translations, translateError } from '../i18n/translations'
 import { OPEN_NOTIFICATIONS_EVENT, consumeOpenNotificationsRequest } from './NotificationsButton'
 import {
+  isNotificationSoundEnabled,
+  playNotificationSound,
+  setNotificationSoundEnabled,
+  unlockNotificationAudio,
+} from '../utils/notificationSound'
+import {
   ApiError,
   addTaskDailyReportApi,
   addMissionFilesApi,
   addMissionNoteApi,
   addMissionTaskApi,
   downloadMissionFileApi,
-  fetchMissionByIdApi,
+  downloadProjectFileApi,
   fetchNotificationsApi,
   fetchProjectsApi,
   markAllNotificationsReadApi,
@@ -79,8 +85,9 @@ export function EmployeePortal({
   const [showAllNotifications, setShowAllNotifications] = useState(false)
   const [busyNotificationId, setBusyNotificationId] = useState<string | null>(null)
   const [markingAllRead, setMarkingAllRead] = useState(false)
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => isNotificationSoundEnabled())
   const [openMission, setOpenMission] = useState<Mission | null>(null)
-  const [missionModalLoading, setMissionModalLoading] = useState(false)
+  const [missionModalLoading] = useState(false)
   const [missionModalError, setMissionModalError] = useState<string | null>(null)
   const [missionModalNotice, setMissionModalNotice] = useState<string | null>(null)
   const [updatingMissionStatus, setUpdatingMissionStatus] = useState(false)
@@ -235,15 +242,16 @@ export function EmployeePortal({
   }
 
   const taskRows = (project: Project) =>
-    project.tasks.filter(
-      (task: ProjectTask) => {
-        const mine =
-          task.employeeId === user.id ||
-          (task.assignees ?? []).some((assignee) => assignee.id === user.id)
-        const matchesView = taskView === 'completed' ? task.status === 'Done' : task.status !== 'Done'
-        return mine && matchesView
-      },
-    )
+    project.tasks.filter((task: ProjectTask) => {
+      const isUnassigned =
+        (!task.employeeId ||
+          task.employeeId === '00000000-0000-0000-0000-000000000000') &&
+        (task.assignees ?? []).length === 0
+      const mine =
+        task.employeeId === user.id ||
+        (task.assignees ?? []).some((assignee) => assignee.id === user.id)
+      return mine || isUnassigned
+    })
 
   const handleOpenTask = async (projectId: string, task: ProjectTask) => {
     setOpenTaskId(task.id)
@@ -360,55 +368,11 @@ export function EmployeePortal({
     }
 
     if (notification.type === 'MissionAssigned') {
-      setMissionModalError(null)
-      setMissionModalNotice(null)
-      setNewMissionTaskTitle('')
-      setNewMissionNoteText('')
-      setEditingClientContact(false)
-      setDraftClientName('')
-      setDraftClientContact('')
-      setMissionDraftBrief('')
-      setMissionModalLoading(true)
-      setOpenMission({
-        id: notification.entityId,
-        projectId: notification.relatedProjectId,
-        projectName: notification.contextName || null,
-        title: notification.itemTitle || notification.title,
-        employeeId: user.id,
-        employeeName: user.fullName,
-        employeeDepartment: user.department,
-        location: notification.contextName,
-        scheduledAt: notification.createdAtUtc,
-        clientName: null,
-        clientContact: '',
-        brief: null,
-        status: 'Scheduled',
-        createdById: null,
-        createdByName: notification.createdByName || null,
-        createdAtUtc: notification.createdAtUtc,
-        files: [],
-        tasks: [],
-        notes: [],
-      })
-      try {
-        const mission = await fetchMissionByIdApi(token, notification.entityId)
-        setOpenMission(mission)
-        setMissionDraftBrief(mission.brief ?? '')
-        setDraftClientName(mission.clientName ?? '')
-        setDraftClientContact(mission.clientContact ?? '')
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
-          onSignOut()
-          return
-        }
-        setMissionModalError(
-          err instanceof ApiError
-            ? translateError(lang, err.code, err.accountRole, err.message)
-            : t.errors.MISSION_NOT_FOUND,
-        )
-      } finally {
-        setMissionModalLoading(false)
-      }
+      sessionStorage.setItem('flow_open_mission_id', notification.entityId)
+      onNavigate('missions')
+      window.dispatchEvent(
+        new CustomEvent('flow:open-mission', { detail: notification.entityId }),
+      )
       return
     }
 
@@ -633,9 +597,12 @@ export function EmployeePortal({
   }, [])
 
   useEffect(() => {
-    const openNotifications = () => jumpToNotifications()
+    const openNotifications = () => {
+      consumeOpenNotificationsRequest()
+      jumpToNotifications()
+    }
     const checkPending = () => {
-      if (consumeOpenNotificationsRequest()) openNotifications()
+      if (consumeOpenNotificationsRequest()) jumpToNotifications()
     }
     checkPending()
     window.addEventListener(OPEN_NOTIFICATIONS_EVENT, openNotifications)
@@ -683,6 +650,21 @@ export function EmployeePortal({
             <div className="emp-notify-toolbar-actions">
               <button
                 type="button"
+                className={`ghost-btn emp-notify-icon-btn ${soundEnabled ? 'sound-on' : 'sound-off'}`}
+                onClick={() => {
+                  unlockNotificationAudio()
+                  const next = !soundEnabled
+                  setSoundEnabled(next)
+                  setNotificationSoundEnabled(next)
+                  if (next) void playNotificationSound('normal', true)
+                }}
+                title={soundEnabled ? n.soundOnLabel : n.soundOffLabel}
+                aria-label={soundEnabled ? n.soundOnLabel : n.soundOffLabel}
+              >
+                {soundEnabled ? '🔊' : '🔇'}
+              </button>
+              <button
+                type="button"
                 className="ghost-btn"
                 onClick={() => void syncNotifications()}
               >
@@ -716,30 +698,69 @@ export function EmployeePortal({
             <div className="emp-notify-list">
               {visibleNotifications.map((item) => {
                 const isMission = item.type === 'MissionAssigned'
+                const isTaskComment = item.type === 'TaskComment'
+                const isReportApproved = item.type === 'ReportApproved'
+                const isDailyReminder = item.type === 'DailyReportReminder'
                 const itemName = item.itemTitle || item.title
-                const localizedTitle = isMission ? n.missionTitle : n.taskTitle
+                const localizedTitle = isMission
+                  ? n.missionTitle
+                  : isReportApproved
+                    ? n.reportApprovedTitle
+                    : isDailyReminder
+                      ? n.dailyReportReminderTitle
+                      : isTaskComment
+                        ? item.title || n.taskCommentTitle
+                        : n.taskTitle
                 const localizedLine = isMission ? n.missionBodyTemplate : n.taskBodyTemplate
                 const contextLabel = isMission ? n.locationContext : n.projectContext
                 const actionLabel = isMission ? n.openMissionAction : n.openTaskAction
+                const isUrgentComment =
+                  isTaskComment && (item.title.includes('أولوية قصوى') || item.title.includes('عاجل'))
+                const pillClass = isMission
+                  ? 'mission'
+                  : isReportApproved
+                    ? 'completed'
+                    : isDailyReminder
+                      ? 'reminder'
+                      : isUrgentComment
+                        ? 'urgent'
+                        : isTaskComment
+                          ? 'comment'
+                          : 'task'
+                const pillLabel = isMission
+                  ? t.navMissions
+                  : isReportApproved
+                    ? n.reportApprovedPill
+                    : isDailyReminder
+                      ? n.dailyReportReminderPill
+                      : isUrgentComment
+                        ? n.taskCommentUrgentPill
+                        : isTaskComment
+                          ? n.taskCommentPill
+                          : d.taskLabel
 
                 return (
                   <article
                     key={item.id}
-                    className={`emp-notify-card ${item.isRead ? 'read' : 'unread'}`}
+                    className={`emp-notify-card ${item.isRead ? 'read' : 'unread'} ${
+                      isUrgentComment ? 'urgent' : isDailyReminder ? 'reminder' : ''
+                    }`}
                   >
                     <div className="emp-notify-card-main">
                       <div className="emp-notify-card-top">
-                        <span className={`emp-notify-type-pill ${isMission ? 'mission' : 'task'}`}>
-                          {isMission ? t.navMissions : d.taskLabel}
-                        </span>
+                        <span className={`emp-notify-type-pill ${pillClass}`}>{pillLabel}</span>
                         {!item.isRead && <span className="emp-notify-unread-dot">{n.unreadLabel}</span>}
                         <span className="emp-notify-time">{formatDate(item.createdAtUtc, true)}</span>
                       </div>
 
                       <h3>{localizedTitle}</h3>
-                      <p className="emp-notify-message">
-                        {localizedLine} <strong>{itemName}</strong>
-                      </p>
+                      {isTaskComment || isReportApproved || isDailyReminder ? (
+                        <p className="emp-notify-message">{item.message}</p>
+                      ) : (
+                        <p className="emp-notify-message">
+                          {localizedLine} <strong>{itemName}</strong>
+                        </p>
+                      )}
 
                       <div className="emp-notify-meta">
                         {item.contextName && (
@@ -853,9 +874,16 @@ export function EmployeePortal({
                 <article key={project.id} className="project-card">
                   <div className="project-card-head">
                     <h3>{project.name}</h3>
-                    <span className={`project-status ${project.status.toLowerCase()}`}>
-                      {statusLabel(project.status)}
-                    </span>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      {project.isApproved === false && (
+                        <span className="report-approval-badge pending">
+                          ⏳ {d.pendingApprovalBadge}
+                        </span>
+                      )}
+                      <span className={`project-status ${project.status.toLowerCase()}`}>
+                        {statusLabel(project.status)}
+                      </span>
+                    </div>
                   </div>
                   {project.description && <p className="project-desc">{project.description}</p>}
                   <div className="project-meta">
@@ -966,6 +994,11 @@ export function EmployeePortal({
                 <h3>{openProject.name}</h3>
               </div>
               <div className="project-detail-head-actions">
+                {openProject.isApproved === false && (
+                  <span className="report-approval-badge pending">
+                    ⏳ {d.pendingApprovalBadge}
+                  </span>
+                )}
                 <span className={`project-status ${openProject.status.toLowerCase()}`}>
                   {statusLabel(openProject.status)}
                 </span>
@@ -1024,22 +1057,6 @@ export function EmployeePortal({
                 <p>{d.myTasksSubtitle}</p>
               </div>
               <div className="tasks-section-actions">
-                <div className="filter-pills">
-                  <button
-                    type="button"
-                    className={`filter-pill ${taskView === 'current' ? 'active' : ''}`}
-                    onClick={() => setTaskView('current')}
-                  >
-                    {d.projectViewCurrent}
-                  </button>
-                  <button
-                    type="button"
-                    className={`filter-pill ${taskView === 'completed' ? 'active' : ''}`}
-                    onClick={() => setTaskView('completed')}
-                  >
-                    {d.projectViewCompleted}
-                  </button>
-                </div>
                 <span className="task-total-badge">{taskRows(openProject).length}</span>
               </div>
             </div>
@@ -1073,6 +1090,35 @@ export function EmployeePortal({
                   </li>
                 ))}
               </ul>
+            )}
+
+            {openProject.files && openProject.files.length > 0 && (
+              <div className="mission-files-box" style={{ marginTop: '16px' }}>
+                <span className="mission-detail-label">
+                  {d.projectFilesTitle} ({openProject.files.length})
+                </span>
+                <div className="mission-files-list">
+                  {openProject.files.map((file) => (
+                    <div key={file.id} className="mission-file-row">
+                      <span>{file.fileName}</span>
+                      <button
+                        type="button"
+                        className="table-btn"
+                        onClick={() =>
+                          void downloadProjectFileApi(
+                            token,
+                            openProject.id,
+                            file.id,
+                            file.fileName,
+                          )
+                        }
+                      >
+                        {t.missions.downloadFile}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
             )}
           </div>
         </div>
@@ -1119,6 +1165,48 @@ export function EmployeePortal({
               </div>
             </div>
             {openTask.description && <p className="project-detail-desc">{openTask.description}</p>}
+
+            {(openTask.comments?.length ?? 0) > 0 && (
+              <section className="task-comments-section emp-task-comments">
+                <div className="task-comments-head">
+                  <div>
+                    <h4>{t.reports.taskCommentsTitle}</h4>
+                  </div>
+                  <span className="reports-count-badge">
+                    {openTask.comments.length} {t.reports.taskCommentsCount}
+                  </span>
+                </div>
+                <ul className="task-comment-list">
+                  {openTask.comments.map((comment) => {
+                    const pLabel =
+                      comment.priority === 'Urgent'
+                        ? t.reports.taskCommentPriorityUrgent
+                        : comment.priority === 'High'
+                          ? t.reports.taskCommentPriorityHigh
+                          : t.reports.taskCommentPriorityNormal
+                    return (
+                      <li
+                        key={comment.id}
+                        className={`task-comment-item priority-${comment.priority.toLowerCase()}`}
+                      >
+                        <div className="task-comment-item-head">
+                          <span
+                            className={`task-comment-priority-badge ${comment.priority.toLowerCase()}`}
+                          >
+                            {pLabel}
+                          </span>
+                          <strong>{comment.authorName}</strong>
+                          <span className="task-comment-time">
+                            {formatDate(comment.createdAtUtc, true)}
+                          </span>
+                        </div>
+                        <p>{comment.content}</p>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </section>
+            )}
 
             <section className="daily-report-section">
               <div className="daily-report-head">
@@ -1186,12 +1274,33 @@ export function EmployeePortal({
                       <li key={report.id}>
                         <div className="daily-report-row-head">
                           <strong>{formatDate(report.reportDate)}</strong>
-                          <span className="daily-report-percent">{report.completionPercent}%</span>
+                          <div className="daily-report-head-badges">
+                            {report.completionPercent >= 100 && (
+                              <span
+                                className={`report-approval-badge ${
+                                  report.isApproved ? 'approved' : 'pending'
+                                }`}
+                              >
+                                {report.isApproved
+                                  ? `✓ ${t.reports.reportApprovalApproved}`
+                                  : `⏳ ${t.reports.reportApprovalPending}`}
+                              </span>
+                            )}
+                            <span className="daily-report-percent">{report.completionPercent}%</span>
+                          </div>
                         </div>
                         <span className="daily-report-user" dir="ltr">
                           @{report.userName}
                         </span>
                         <p>{report.summary}</p>
+                        {report.completionPercent >= 100 && report.isApproved && report.approvedByName && (
+                          <small className="daily-report-approved-meta">
+                            {t.reports.reportApprovedByLabel} {report.approvedByName}
+                            {report.approvedAtUtc
+                              ? ` · ${formatDate(report.approvedAtUtc, true)}`
+                              : ''}
+                          </small>
+                        )}
                       </li>
                     ))}
                   </ul>

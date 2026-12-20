@@ -14,7 +14,9 @@ public sealed class FlowDbContext(DbContextOptions<FlowDbContext> options) : DbC
     public DbSet<ProjectEmployeeRecord> ProjectEmployees => Set<ProjectEmployeeRecord>();
     public DbSet<ProjectTaskRecord> ProjectTasks => Set<ProjectTaskRecord>();
     public DbSet<ProjectTaskEmployeeRecord> ProjectTaskEmployees => Set<ProjectTaskEmployeeRecord>();
+    public DbSet<ProjectFileRecord> ProjectFiles => Set<ProjectFileRecord>();
     public DbSet<TaskDailyReportRecord> TaskDailyReports => Set<TaskDailyReportRecord>();
+    public DbSet<TaskCommentRecord> TaskComments => Set<TaskCommentRecord>();
     public DbSet<MissionRecord> Missions => Set<MissionRecord>();
     public DbSet<MissionFileRecord> MissionFiles => Set<MissionFileRecord>();
     public DbSet<MissionTaskRecord> MissionTasks => Set<MissionTaskRecord>();
@@ -50,6 +52,8 @@ public sealed class FlowDbContext(DbContextOptions<FlowDbContext> options) : DbC
             entity.Property(p => p.Department).HasMaxLength(80);
             entity.Property(p => p.CreatedByName).HasMaxLength(120);
             entity.Property(p => p.CreatedAtUtc).HasDefaultValueSql("SYSUTCDATETIME()");
+            entity.Property(p => p.IsApproved).HasDefaultValue(true);
+            entity.Property(p => p.ApprovedByName).HasMaxLength(120);
             entity.HasIndex(p => p.Status);
             entity.HasIndex(p => p.CreatedById);
         });
@@ -66,6 +70,22 @@ public sealed class FlowDbContext(DbContextOptions<FlowDbContext> options) : DbC
             entity.HasOne(e => e.Project)
                 .WithMany(p => p.Employees)
                 .HasForeignKey(e => e.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ProjectFileRecord>(entity =>
+        {
+            entity.ToTable("ProjectFiles");
+            entity.HasKey(f => f.Id);
+            entity.Property(f => f.FileName).HasMaxLength(260).IsRequired();
+            entity.Property(f => f.StoredFileName).HasMaxLength(260).IsRequired();
+            entity.Property(f => f.ContentType).HasMaxLength(120).IsRequired();
+            entity.Property(f => f.UploadedAtUtc).HasDefaultValueSql("SYSUTCDATETIME()");
+            entity.HasIndex(f => f.ProjectId);
+
+            entity.HasOne(f => f.Project)
+                .WithMany(p => p.Files)
+                .HasForeignKey(f => f.ProjectId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
@@ -109,6 +129,8 @@ public sealed class FlowDbContext(DbContextOptions<FlowDbContext> options) : DbC
             entity.Property(r => r.Id).ValueGeneratedNever();
             entity.Property(r => r.UserName).HasMaxLength(120).IsRequired();
             entity.Property(r => r.Summary).HasMaxLength(1000).IsRequired();
+            entity.Property(r => r.IsApproved).HasDefaultValue(false);
+            entity.Property(r => r.ApprovedByName).HasMaxLength(120);
             entity.Property(r => r.ReportDate).HasColumnType("date");
             entity.Property(r => r.CreatedAtUtc).HasDefaultValueSql("SYSUTCDATETIME()");
             entity.HasIndex(r => new { r.TaskId, r.UserId, r.ReportDate });
@@ -117,6 +139,23 @@ public sealed class FlowDbContext(DbContextOptions<FlowDbContext> options) : DbC
             entity.HasOne(r => r.Task)
                 .WithMany(t => t.DailyReports)
                 .HasForeignKey(r => r.TaskId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<TaskCommentRecord>(entity =>
+        {
+            entity.ToTable("TaskComments");
+            entity.HasKey(c => c.Id);
+            entity.Property(c => c.Id).ValueGeneratedNever();
+            entity.Property(c => c.AuthorName).HasMaxLength(120).IsRequired();
+            entity.Property(c => c.Priority).HasMaxLength(32).IsRequired();
+            entity.Property(c => c.Content).HasMaxLength(1000).IsRequired();
+            entity.Property(c => c.CreatedAtUtc).HasDefaultValueSql("SYSUTCDATETIME()");
+            entity.HasIndex(c => c.TaskId);
+
+            entity.HasOne(c => c.Task)
+                .WithMany(t => t.Comments)
+                .HasForeignKey(c => c.TaskId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

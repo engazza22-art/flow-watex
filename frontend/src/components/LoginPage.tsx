@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { translations, translateError } from '../i18n/translations'
 import { ApiError, fetchHealthApi, loginApi } from '../services/api'
 import type { Language, LoginResponse, UserRole } from '../types/auth'
+import { unlockNotificationAudio } from '../utils/notificationSound'
 
 interface LoginPageProps {
   lang: Language
@@ -101,6 +102,8 @@ export function LoginPage({ lang, onToggleLang, onLoginSuccess }: LoginPageProps
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
+    // Unlock Web Audio synchronously inside the user's Sign In click so login alerts play reliably.
+    unlockNotificationAudio()
     setErrorMsg(null)
     setSuggestedPortal(null)
 

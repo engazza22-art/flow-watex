@@ -11,10 +11,12 @@ namespace Flow.Api.Services;
 public sealed class ProjectStore
 {
     private readonly IDbContextFactory<FlowDbContext> _dbFactory;
+    private readonly string _projectsStorageRoot;
 
-    public ProjectStore(IDbContextFactory<FlowDbContext> dbFactory)
+    public ProjectStore(IDbContextFactory<FlowDbContext> dbFactory, IWebHostEnvironment env)
     {
         _dbFactory = dbFactory;
+        _projectsStorageRoot = Path.Combine(env.ContentRootPath, "App_Data", "projects");
     }
 
     public async Task<IReadOnlyList<Project>> GetAllAsync()
@@ -24,10 +26,13 @@ public sealed class ProjectStore
             .AsNoTracking()
             .AsSplitQuery()
             .Include(p => p.Employees)
+            .Include(p => p.Files)
             .Include(p => p.Tasks)
                 .ThenInclude(t => t.Assignees)
             .Include(p => p.Tasks)
                 .ThenInclude(t => t.DailyReports)
+            .Include(p => p.Tasks)
+                .ThenInclude(t => t.Comments)
             .ToListAsync();
 
         return records
@@ -55,8 +60,14 @@ public sealed class ProjectStore
             StartDate = request.StartDate,
             DeliveryDate = request.DeliveryDate,
             CreatedById = createdById,
-            CreatedByName = createdByName,
-            CreatedAtUtc = DateTime.UtcNow
+            CreatedByName = string.IsNullOrWhiteSpace(request.CreatedByName)
+                ? createdByName
+                : request.CreatedByName.Trim(),
+            CreatedAtUtc = DateTime.UtcNow,
+            IsApproved = true,
+            ApprovedById = createdById,
+            ApprovedByName = createdByName,
+            ApprovedAtUtc = DateTime.UtcNow
         };
 
         project.Employees = employees
@@ -341,6 +352,7 @@ public sealed class ProjectStore
         ProjectTaskRecord? task = await db.ProjectTasks
             .Include(t => t.Assignees)
             .Include(t => t.DailyReports)
+            .Include(t => t.Comments)
             .FirstOrDefaultAsync(t => t.Id == taskId && t.ProjectId == projectId);
 
         if (task is null)
@@ -384,6 +396,7 @@ public sealed class ProjectStore
         ProjectTaskRecord? task = await db.ProjectTasks
             .Include(t => t.Assignees)
             .Include(t => t.DailyReports)
+            .Include(t => t.Comments)
             .FirstOrDefaultAsync(t => t.Id == taskId && t.ProjectId == projectId);
 
         if (task is null)
@@ -439,9 +452,17 @@ public sealed class ProjectStore
                 .OrderBy(t => t.CreatedAtUtc)
                 .Select(ToDomain)
                 .ToList(),
+            Files = (record.Files ?? [])
+                .OrderBy(f => f.UploadedAtUtc)
+                .Select(f => new ProjectFileDto(f.Id, f.FileName, f.ContentType, f.SizeBytes, f.UploadedAtUtc))
+                .ToList(),
             CreatedById = record.CreatedById,
             CreatedByName = record.CreatedByName,
-            CreatedAtUtc = record.CreatedAtUtc
+            CreatedAtUtc = record.CreatedAtUtc,
+            IsApproved = record.IsApproved,
+            ApprovedById = record.ApprovedById,
+            ApprovedByName = record.ApprovedByName,
+            ApprovedAtUtc = record.ApprovedAtUtc
         };
 
     public async Task<(ProjectTask? Task, string? Error)> AddTaskDailyReportAsync(
@@ -454,8 +475,10 @@ public sealed class ProjectStore
         string? actorUsername = null)
     {
         await using FlowDbContext db = await _dbFactory.CreateDbContextAsync();
-        bool projectExists = await db.Projects.AnyAsync(p => p.Id == projectId);
-        if (!projectExists)
+        ProjectRecord? project = await db.Projects
+            .AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == projectId);
+        if (project is null)
         {
             return (null, "PROJECT_NOT_FOUND");
         }
@@ -463,6 +486,7 @@ public sealed class ProjectStore
         ProjectTaskRecord? task = await db.ProjectTasks
             .Include(t => t.Assignees)
             .Include(t => t.DailyReports)
+            .Include(t => t.Comments)
             .FirstOrDefaultAsync(t => t.Id == taskId && t.ProjectId == projectId);
 
         if (task is null)
@@ -487,6 +511,8 @@ public sealed class ProjectStore
 
         int percent = Math.Clamp(request.CompletionPercent, 0, 100);
         DateTime reportDate = (request.ReportDate ?? DateTime.UtcNow).Date;
+        bool wasAlreadyAt100 = task.DailyReports.Any(r => r.CompletionPercent >= 100);
+        DateTime now = DateTime.UtcNow;
 
         var report = new TaskDailyReportRecord
         {
@@ -497,12 +523,55 @@ public sealed class ProjectStore
             ReportDate = reportDate,
             CompletionPercent = percent,
             Summary = summary,
-            CreatedAtUtc = DateTime.UtcNow
+            CreatedAtUtc = now
         };
 
         // EF fixes up the loaded task.DailyReports navigation from TaskId, so
         // adding it through the DbSet also updates the in-memory collection.
         db.TaskDailyReports.Add(report);
+
+        if (percent == 100 && !wasAlreadyAt100)
+        {
+            string employeeDisplayName = task.Assignees
+                .FirstOrDefault(a => a.UserId == userId)?.FullName
+                ?? await db.Users
+                    .AsNoTracking()
+                    .Where(u => u.Id == userId)
+                    .Select(u => u.FullName)
+                    .FirstOrDefaultAsync()
+                ?? report.UserName;
+
+            if (string.IsNullOrWhiteSpace(employeeDisplayName))
+            {
+                employeeDisplayName = report.UserName;
+            }
+
+            List<Guid> managementUserIds = await db.Users
+                .AsNoTracking()
+                .Where(u => u.Role == UserRoles.Management && u.IsActive && u.Id != userId)
+                .Select(u => u.Id)
+                .ToListAsync();
+
+            string rawMessage =
+                $"أتمّ {employeeDisplayName} مهمة «{task.Title}» ضمن مشروع «{project.Name}» بنسبة 100%. {summary}";
+            string notificationMessage = rawMessage.Length <= 600 ? rawMessage : rawMessage[..597] + "...";
+
+            foreach (Guid managerId in managementUserIds)
+            {
+                db.QueueNotification(
+                    managerId,
+                    NotificationTypes.TaskCompleted,
+                    "تم إتمام مهمة بنسبة 100%",
+                    notificationMessage,
+                    "ProjectTask",
+                    task.Id,
+                    project.Id,
+                    task.Title,
+                    project.Name,
+                    employeeDisplayName,
+                    now);
+            }
+        }
 
         db.LogAudit(
             actorId,
@@ -511,6 +580,192 @@ public sealed class ProjectStore
             "ProjectTask",
             task.Id.ToString(),
             $"ProjectId={task.ProjectId}; User={report.UserName}; Date={reportDate:yyyy-MM-dd}; Progress={percent}%; Summary='{TrimForAudit(report.Summary)}'.");
+
+        await db.SaveChangesAsync();
+        return (ToDomain(task), null);
+    }
+
+    public async Task<(ProjectTask? Task, string? Error)> ApproveTaskDailyReportAsync(
+        Guid projectId,
+        Guid taskId,
+        Guid reportId,
+        Guid approverId,
+        string approverName,
+        Guid? actorId = null,
+        string? actorUsername = null)
+    {
+        await using FlowDbContext db = await _dbFactory.CreateDbContextAsync();
+        ProjectRecord? project = await db.Projects
+            .AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == projectId);
+
+        if (project is null)
+        {
+            return (null, "PROJECT_NOT_FOUND");
+        }
+
+        ProjectTaskRecord? task = await db.ProjectTasks
+            .Include(t => t.Assignees)
+            .Include(t => t.DailyReports)
+            .Include(t => t.Comments)
+            .FirstOrDefaultAsync(t => t.Id == taskId && t.ProjectId == projectId);
+
+        if (task is null)
+        {
+            return (null, "TASK_NOT_FOUND");
+        }
+
+        TaskDailyReportRecord? report = task.DailyReports.FirstOrDefault(r => r.Id == reportId);
+        if (report is null)
+        {
+            return (null, "REPORT_NOT_FOUND");
+        }
+
+        if (report.CompletionPercent < 100)
+        {
+            return (null, "REPORT_NOT_COMPLETE");
+        }
+
+        if (!report.IsApproved)
+        {
+            DateTime now = DateTime.UtcNow;
+            string safeApprover = string.IsNullOrWhiteSpace(approverName) ? "الإدارة" : approverName.Trim();
+            report.IsApproved = true;
+            report.ApprovedById = approverId;
+            report.ApprovedByName = safeApprover;
+            report.ApprovedAtUtc = now;
+
+            string previousStatus = task.Status;
+            task.Status = TaskStatuses.Done;
+
+            if (report.UserId != Guid.Empty && report.UserId != approverId)
+            {
+                string rawMessage =
+                    $"اعتمدت الإدارة تقريرك اليومي بنسبة 100% لمهمة «{task.Title}» ضمن مشروع «{project.Name}».";
+                db.QueueNotification(
+                    report.UserId,
+                    NotificationTypes.ReportApproved,
+                    "تم اعتماد تقريرك اليومي وإتمام المهمة",
+                    rawMessage.Length <= 600 ? rawMessage : rawMessage[..597] + "...",
+                    "ProjectTask",
+                    task.Id,
+                    project.Id,
+                    task.Title,
+                    project.Name,
+                    safeApprover,
+                    now);
+            }
+
+            db.LogAudit(
+                actorId,
+                actorUsername ?? safeApprover,
+                "TASK_DAILY_REPORT_APPROVED",
+                "ProjectTask",
+                task.Id.ToString(),
+                $"ProjectId={task.ProjectId}; ReportId={report.Id}; ApprovedBy={safeApprover}; Status={previousStatus}->{task.Status}.");
+
+            await db.SaveChangesAsync();
+        }
+
+        return (ToDomain(task), null);
+    }
+
+    public async Task<(ProjectTask? Task, string? Error)> AddTaskCommentAsync(
+        Guid projectId,
+        Guid taskId,
+        Guid authorId,
+        string authorName,
+        CreateTaskCommentRequest request,
+        Guid? actorId = null,
+        string? actorUsername = null)
+    {
+        await using FlowDbContext db = await _dbFactory.CreateDbContextAsync();
+        ProjectRecord? project = await db.Projects
+            .AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == projectId);
+
+        if (project is null)
+        {
+            return (null, "PROJECT_NOT_FOUND");
+        }
+
+        ProjectTaskRecord? task = await db.ProjectTasks
+            .Include(t => t.Assignees)
+            .Include(t => t.DailyReports)
+            .Include(t => t.Comments)
+            .FirstOrDefaultAsync(t => t.Id == taskId && t.ProjectId == projectId);
+
+        if (task is null)
+        {
+            return (null, "TASK_NOT_FOUND");
+        }
+
+        string content = request.Content?.Trim() ?? string.Empty;
+        if (content.Length < 2)
+        {
+            return (null, "INVALID_COMMENT_CONTENT");
+        }
+
+        string priority = TaskCommentPriorities.Normalize(request.Priority);
+        string safeAuthorName = string.IsNullOrWhiteSpace(authorName) ? "الإدارة" : authorName.Trim();
+        DateTime now = DateTime.UtcNow;
+
+        var comment = new TaskCommentRecord
+        {
+            Id = Guid.NewGuid(),
+            TaskId = task.Id,
+            AuthorId = authorId,
+            AuthorName = safeAuthorName,
+            Priority = priority,
+            Content = content,
+            CreatedAtUtc = now
+        };
+
+        db.TaskComments.Add(comment);
+
+        HashSet<Guid> recipientIds = task.Assignees
+            .Select(a => a.UserId)
+            .Where(id => id != Guid.Empty)
+            .ToHashSet();
+
+        if (task.EmployeeId != Guid.Empty)
+        {
+            recipientIds.Add(task.EmployeeId);
+        }
+
+        string notificationTitle = priority switch
+        {
+            TaskCommentPriorities.Urgent => "تعليق عاجل من الإدارة (أولوية قصوى)",
+            TaskCommentPriorities.High => "توجيه مهم من الإدارة (سرعة التنفيذ)",
+            _ => "تعليق جديد من الإدارة على مهمتك"
+        };
+
+        string rawMessage = $"على مهمة «{task.Title}» ضمن مشروع «{project.Name}»: {content}";
+        string notificationMessage = rawMessage.Length <= 600 ? rawMessage : rawMessage[..597] + "...";
+
+        foreach (Guid recipientId in recipientIds)
+        {
+            db.QueueNotification(
+                recipientId,
+                NotificationTypes.TaskComment,
+                notificationTitle,
+                notificationMessage,
+                "ProjectTask",
+                task.Id,
+                project.Id,
+                task.Title,
+                project.Name,
+                safeAuthorName,
+                now);
+        }
+
+        db.LogAudit(
+            actorId,
+            actorUsername ?? safeAuthorName,
+            "TASK_COMMENT_ADDED",
+            "ProjectTask",
+            task.Id.ToString(),
+            $"ProjectId={task.ProjectId}; Priority={priority}; Notified={recipientIds.Count}; Content='{TrimForAudit(content)}'.");
 
         await db.SaveChangesAsync();
         return (ToDomain(task), null);
@@ -541,6 +796,10 @@ public sealed class ProjectStore
                 ReportDate = r.ReportDate,
                 CompletionPercent = Math.Clamp(r.CompletionPercent, 0, 100),
                 Summary = r.Summary,
+                IsApproved = r.IsApproved,
+                ApprovedById = r.ApprovedById,
+                ApprovedByName = r.ApprovedByName,
+                ApprovedAtUtc = r.ApprovedAtUtc,
                 CreatedAtUtc = r.CreatedAtUtc
             })
             .ToList();
@@ -548,6 +807,20 @@ public sealed class ProjectStore
         int completionPercent = reports.Count > 0
             ? reports[0].CompletionPercent
             : DefaultCompletionPercent(record.Status);
+
+        List<TaskComment> comments = (record.Comments ?? [])
+            .OrderByDescending(c => c.CreatedAtUtc)
+            .Select(c => new TaskComment
+            {
+                Id = c.Id,
+                TaskId = c.TaskId,
+                AuthorId = c.AuthorId,
+                AuthorName = c.AuthorName,
+                Priority = TaskCommentPriorities.Normalize(c.Priority),
+                Content = c.Content,
+                CreatedAtUtc = c.CreatedAtUtc
+            })
+            .ToList();
 
         return new ProjectTask
         {
@@ -562,7 +835,8 @@ public sealed class ProjectStore
             DeliveryDate = record.DeliveryDate,
             CreatedAtUtc = record.CreatedAtUtc,
             CompletionPercent = completionPercent,
-            DailyReports = reports
+            DailyReports = reports,
+            Comments = comments
         };
     }
 
@@ -579,6 +853,175 @@ public sealed class ProjectStore
         }
 
         return 0;
+    }
+
+    public async Task<(ProjectTask? Task, string? Error)> UpdateTaskAssigneesAsync(
+        Guid projectId,
+        Guid taskId,
+        IReadOnlyList<Guid> employeeIds,
+        Guid? actorId,
+        string actorUsername,
+        string actorFullName)
+    {
+        await using FlowDbContext db = await _dbFactory.CreateDbContextAsync();
+        ProjectRecord? project = await db.Projects
+            .Include(p => p.Employees)
+            .Include(p => p.Tasks)
+                .ThenInclude(t => t.Assignees)
+            .Include(p => p.Tasks)
+                .ThenInclude(t => t.DailyReports)
+            .Include(p => p.Tasks)
+                .ThenInclude(t => t.Comments)
+            .FirstOrDefaultAsync(p => p.Id == projectId);
+
+        if (project is null)
+        {
+            return (null, "PROJECT_NOT_FOUND");
+        }
+
+        ProjectTaskRecord? task = project.Tasks.FirstOrDefault(t => t.Id == taskId);
+        if (task is null)
+        {
+            return (null, "TASK_NOT_FOUND");
+        }
+
+        Dictionary<Guid, ProjectEmployeeRecord> memberById = project.Employees
+            .ToDictionary(e => e.UserId, e => e);
+
+        HashSet<Guid> requestedIds = (employeeIds ?? [])
+            .Where(id => id != Guid.Empty)
+            .ToHashSet();
+
+        if (requestedIds.Any(id => !memberById.ContainsKey(id)))
+        {
+            return (null, "EMPLOYEE_NOT_IN_PROJECT");
+        }
+
+        HashSet<Guid> previousAssigneeIds = task.Assignees
+            .Select(a => a.UserId)
+            .ToHashSet();
+        if (task.EmployeeId != Guid.Empty)
+        {
+            previousAssigneeIds.Add(task.EmployeeId);
+        }
+
+        List<ProjectEmployeeRecord> assignees = requestedIds
+            .Select(id => memberById[id])
+            .OrderBy(a => a.FullName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        ProjectEmployeeRecord? primary = assignees.FirstOrDefault();
+        task.EmployeeId = primary?.UserId ?? Guid.Empty;
+        task.EmployeeName = primary?.FullName ?? string.Empty;
+        if (assignees.Count > 0)
+        {
+            task.Status = TaskStatuses.Todo;
+        }
+
+        db.ProjectTaskEmployees.RemoveRange(task.Assignees);
+        task.Assignees.Clear();
+        DateTime now = DateTime.UtcNow;
+        string createdByLabel = string.IsNullOrWhiteSpace(actorFullName) ? actorUsername : actorFullName;
+        foreach (ProjectEmployeeRecord member in assignees)
+        {
+            task.Assignees.Add(new ProjectTaskEmployeeRecord
+            {
+                TaskId = task.Id,
+                UserId = member.UserId,
+                FullName = member.FullName,
+                Department = member.Department,
+                AddedAtUtc = now
+            });
+
+            if (!previousAssigneeIds.Contains(member.UserId))
+            {
+                db.QueueNotification(
+                    member.UserId,
+                    NotificationTypes.TaskAssigned,
+                    "تم تسجيل اسمك في مهمة جديدة",
+                    $"تم تسجيل اسمك في مهمة «{task.Title}» ضمن مشروع «{project.Name}».",
+                    "ProjectTask",
+                    task.Id,
+                    project.Id,
+                    task.Title,
+                    project.Name,
+                    createdByLabel,
+                    now);
+            }
+        }
+
+        db.AuditLogs.Add(new AuditLogRecord
+        {
+            OccurredAtUtc = now,
+            UserId = actorId,
+            Username = actorUsername,
+            Action = "TaskAssigneesUpdated",
+            EntityType = "ProjectTask",
+            EntityId = task.Id.ToString(),
+            Details = $"Updated assignees for '{task.Title}' in '{project.Name}': {(assignees.Count > 0 ? string.Join(", ", assignees.Select(a => a.FullName)) : "Unassigned")}."
+        });
+
+        await db.SaveChangesAsync();
+        return (ToDomain(task), null);
+    }
+
+    public async Task<(Project? Project, string? Error)> ApproveProjectAsync(
+        Guid projectId,
+        Guid? actorId,
+        string actorUsername,
+        string actorFullName)
+    {
+        await using FlowDbContext db = await _dbFactory.CreateDbContextAsync();
+        ProjectRecord? project = await db.Projects
+            .Include(p => p.Employees)
+            .Include(p => p.Files)
+            .Include(p => p.Tasks)
+                .ThenInclude(t => t.Assignees)
+            .Include(p => p.Tasks)
+                .ThenInclude(t => t.DailyReports)
+            .Include(p => p.Tasks)
+                .ThenInclude(t => t.Comments)
+            .FirstOrDefaultAsync(p => p.Id == projectId);
+
+        if (project is null)
+        {
+            return (null, "PROJECT_NOT_FOUND");
+        }
+
+        DateTime now = DateTime.UtcNow;
+        project.IsApproved = true;
+        project.ApprovedById = actorId;
+        project.ApprovedByName = string.IsNullOrWhiteSpace(actorFullName) ? actorUsername : actorFullName;
+        project.ApprovedAtUtc = now;
+
+        db.AuditLogs.Add(new AuditLogRecord
+        {
+            OccurredAtUtc = now,
+            UserId = actorId,
+            Username = actorUsername,
+            Action = "ProjectApproved",
+            EntityType = "Project",
+            EntityId = project.Id.ToString(),
+            Details = $"Approved project '{project.Name}' as a main project."
+        });
+
+        await db.SaveChangesAsync();
+        return (ToDomain(project), null);
+    }
+
+    public async Task<(ProjectFileRecord? Meta, string? DiskPath)> GetFileAsync(Guid projectId, Guid fileId)
+    {
+        await using FlowDbContext db = await _dbFactory.CreateDbContextAsync();
+        ProjectFileRecord? file = await db.ProjectFiles
+            .AsNoTracking()
+            .FirstOrDefaultAsync(f => f.Id == fileId && f.ProjectId == projectId);
+        if (file is null)
+        {
+            return (null, null);
+        }
+
+        string diskPath = Path.Combine(_projectsStorageRoot, projectId.ToString("N"), file.StoredFileName);
+        return File.Exists(diskPath) ? (file, diskPath) : (null, null);
     }
 
     private static string TrimForAudit(string value)

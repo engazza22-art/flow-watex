@@ -10,6 +10,7 @@ import { MissionsPage } from './components/MissionsPage'
 import { ReportsPage } from './components/ReportsPage'
 import { fetchMeApi } from './services/api'
 import type { AppRoute, Language, LoginResponse, UserProfile } from './types/auth'
+import { clearSeenNotificationIds, markLoginSoundPending } from './utils/notificationSound'
 
 const TOKEN_STORAGE_KEY = 'flow.auth.token'
 const LANG_STORAGE_KEY = 'flow.ui.lang'
@@ -105,12 +106,14 @@ export function App() {
     setToken(response.token)
     setUser(response.user)
     setRestoring(false)
+    markLoginSoundPending(response.user.id)
     navigate('dashboard')
   }, [navigate])
 
   const handleSignOut = useCallback(() => {
     localStorage.removeItem(TOKEN_STORAGE_KEY)
     sessionStorage.removeItem(TOKEN_STORAGE_KEY)
+    clearSeenNotificationIds()
     setToken(null)
     setUser(null)
     navigate('home')

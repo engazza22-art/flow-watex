@@ -21,6 +21,7 @@ builder.Services.AddSingleton<UserStore>();
 builder.Services.AddSingleton<ProjectStore>();
 builder.Services.AddSingleton<MissionStore>();
 builder.Services.AddSingleton<NotificationStore>();
+builder.Services.AddHostedService<DailyReportReminderService>();
 
 builder.Services
     .AddAuthentication(BearerAuthHandler.SchemeName)

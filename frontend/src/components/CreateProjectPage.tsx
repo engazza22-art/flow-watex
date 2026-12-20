@@ -49,6 +49,7 @@ export function CreateProjectPage({
   const [location, setLocation] = useState('')
   const [description, setDescription] = useState('')
   const [status, setStatus] = useState<ProjectStatus>('New')
+  const [createdByName, setCreatedByName] = useState(user.fullName)
   const [startDate, setStartDate] = useState('')
   const [deliveryDate, setDeliveryDate] = useState('')
   const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<string[]>([])
@@ -167,6 +168,7 @@ export function CreateProjectPage({
         status,
         startDate: startDate || null,
         deliveryDate: deliveryDate || null,
+        createdByName: createdByName.trim() || undefined,
         employeeIds: selectedEmployeeIds,
         tasks: preparedTasks,
       })
@@ -261,7 +263,17 @@ export function CreateProjectPage({
                     ))}
                   </select>
                 </div>
-                <div />
+                <div className="field-group">
+                  <label htmlFor="project-created-by">{d.projectCreatedByLabel}</label>
+                  <input
+                    id="project-created-by"
+                    type="text"
+                    value={createdByName}
+                    onChange={(e) => setCreatedByName(e.target.value)}
+                    placeholder={d.projectCreatedByPh}
+                    maxLength={120}
+                  />
+                </div>
               </div>
 
               <div className="modal-row-2">

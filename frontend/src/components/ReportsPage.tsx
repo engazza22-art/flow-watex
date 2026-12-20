@@ -1,13 +1,24 @@
 import { AppTopbar } from './AppTopbar'
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { translateError, translations } from '../i18n/translations'
-import { ApiError, fetchProjectsApi } from '../services/api'
+import { printReportDocument } from '../utils/printReport'
+import {
+  ApiError,
+  addTaskCommentApi,
+  approveTaskDailyReportApi,
+  fetchMissionsApi,
+  fetchProjectsApi,
+} from '../services/api'
 import type {
   AppRoute,
   Language,
+  Mission,
+  MissionStatus,
   Project,
   ProjectMember,
   ProjectTask,
+  TaskAssignee,
+  TaskCommentPriority,
   TaskDailyReport,
   UserProfile,
 } from '../types/auth'
@@ -57,6 +68,48 @@ interface DailyReportEntry {
   department: string
 }
 
+const ARABIC_PROJECT_ORDINALS = [
+  'المشروع الأول',
+  'المشروع الثاني',
+  'المشروع الثالث',
+  'المشروع الرابع',
+  'المشروع الخامس',
+  'المشروع السادس',
+  'المشروع السابع',
+  'المشروع الثامن',
+  'المشروع التاسع',
+  'المشروع العاشر',
+  'المشروع الحادي عشر',
+  'المشروع الثاني عشر',
+  'المشروع الثالث عشر',
+  'المشروع الرابع عشر',
+  'المشروع الخامس عشر',
+  'المشروع السادس عشر',
+  'المشروع السابع عشر',
+  'المشروع الثامن عشر',
+  'المشروع التاسع عشر',
+  'المشروع العشرون',
+]
+
+function getProjectOrdinalLabel(index: number, lang: Language): string {
+  const n = index + 1
+  if (lang === 'ar') {
+    return ARABIC_PROJECT_ORDINALS[index] ?? `المشروع رقم ${n}`
+  }
+  const mod100 = n % 100
+  if (mod100 >= 11 && mod100 <= 13) return `${n}th Project`
+  switch (n % 10) {
+    case 1:
+      return `${n}st Project`
+    case 2:
+      return `${n}nd Project`
+    case 3:
+      return `${n}rd Project`
+    default:
+      return `${n}th Project`
+  }
+}
+
 function clampPercent(value: number) {
   return Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0))
 }
@@ -95,27 +148,51 @@ export function ReportsPage({
   const signedIn = Boolean(token && user)
 
   const [projects, setProjects] = useState<Project[]>([])
+  const [missions, setMissions] = useState<Mission[]>([])
+  const [missionStatusFilter, setMissionStatusFilter] = useState<'All' | MissionStatus>('All')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  type ReportTab = 'overview' | 'projects' | 'employees' | 'daily'
+  type ReportTab = 'overview' | 'projects' | 'employees' | 'daily' | 'missions'
   type ReportDetail =
     | { kind: 'project'; id: string }
     | { kind: 'employee'; id: string }
     | { kind: 'myProject'; id: string }
+    | { kind: 'mission'; id: string }
     | null
 
   const [managementTab, setManagementTab] = useState<ReportTab>('overview')
-  const [employeeTab, setEmployeeTab] = useState<'overview' | 'projects'>('overview')
+  const [employeeTab, setEmployeeTab] = useState<'overview' | 'projects' | 'missions'>('overview')
   const [detail, setDetail] = useState<ReportDetail>(null)
+  const [selectedTaskRef, setSelectedTaskRef] = useState<{
+    projectId: string
+    taskId: string
+  } | null>(null)
+  const [commentText, setCommentText] = useState('')
+  const [commentPriority, setCommentPriority] = useState<TaskCommentPriority>('High')
+  const [commentError, setCommentError] = useState<string | null>(null)
+  const [commentNotice, setCommentNotice] = useState<string | null>(null)
+  const [savingComment, setSavingComment] = useState(false)
+  const [selectedDailyReportRef, setSelectedDailyReportRef] = useState<{
+    projectId: string
+    taskId: string
+    reportId: string
+  } | null>(null)
+  const [approvingReportId, setApprovingReportId] = useState<string | null>(null)
+  const [approvalError, setApprovalError] = useState<string | null>(null)
+  const [approvalNotice, setApprovalNotice] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     if (!token) return
     setLoading(true)
     setError(null)
     try {
-      const list = await fetchProjectsApi(token)
-      setProjects(list)
+      const [projectList, missionList] = await Promise.all([
+        fetchProjectsApi(token),
+        fetchMissionsApi(token),
+      ])
+      setProjects(projectList)
+      setMissions(missionList)
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         onSignOut()
@@ -193,29 +270,207 @@ export function ReportsPage({
     </div>
   )
 
-  const renderTaskList = (tasks: ProjectTask[], compact = false) => (
+  const getTaskAssignees = (task: ProjectTask): TaskAssignee[] => {
+    if (task.assignees && task.assignees.length > 0) {
+      return task.assignees
+    }
+    if (task.employeeName?.trim()) {
+      return [{ id: task.employeeId, fullName: task.employeeName, department: '' }]
+    }
+    return []
+  }
+
+  const priorityLabel = (priority: TaskCommentPriority) => {
+    if (priority === 'Urgent') return r.taskCommentPriorityUrgent
+    if (priority === 'High') return r.taskCommentPriorityHigh
+    return r.taskCommentPriorityNormal
+  }
+
+  const formatDateTime = (iso: string) => {
+    const date = new Date(iso)
+    if (Number.isNaN(date.getTime())) return '—'
+    return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG' : 'en-US', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }).format(date)
+  }
+
+  const openTaskDetail = (projectId: string, taskId: string) => {
+    setSelectedTaskRef({ projectId, taskId })
+    setCommentText('')
+    setCommentPriority('High')
+    setCommentError(null)
+    setCommentNotice(null)
+    setApprovalError(null)
+    setApprovalNotice(null)
+  }
+
+  const openDailyReportDetail = (projectId: string, taskId: string, reportId: string) => {
+    setSelectedDailyReportRef({ projectId, taskId, reportId })
+    setApprovalError(null)
+    setApprovalNotice(null)
+  }
+
+  const handleApproveReport = async (
+    projectId: string,
+    taskId: string,
+    reportId: string,
+  ) => {
+    if (!token) return
+    setApprovingReportId(reportId)
+    setApprovalError(null)
+    setApprovalNotice(null)
+    try {
+      const updatedTask = await approveTaskDailyReportApi(token, projectId, taskId, reportId)
+      setProjects((prev) =>
+        prev.map((item) =>
+          item.id !== projectId
+            ? item
+            : {
+                ...item,
+                tasks: item.tasks.map((existing) =>
+                  existing.id === updatedTask.id ? updatedTask : existing,
+                ),
+              },
+        ),
+      )
+      setApprovalNotice(r.reportApprovedNotice)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onSignOut()
+        return
+      }
+      setApprovalError(
+        err instanceof ApiError
+          ? translateError(lang, err.code, err.accountRole, err.message)
+          : t.errors.REPORT_APPROVE_FAILED,
+      )
+    } finally {
+      setApprovingReportId(null)
+    }
+  }
+
+  const handleSubmitTaskComment = async (project: Project, task: ProjectTask) => {
+    if (!token) return
+    const trimmed = commentText.trim()
+    if (trimmed.length < 2) {
+      setCommentError(t.errors.INVALID_COMMENT_CONTENT)
+      setCommentNotice(null)
+      return
+    }
+
+    setSavingComment(true)
+    setCommentError(null)
+    setCommentNotice(null)
+    try {
+      const updatedTask = await addTaskCommentApi(token, project.id, task.id, {
+        content: trimmed,
+        priority: commentPriority,
+      })
+      setProjects((prev) =>
+        prev.map((item) =>
+          item.id !== project.id
+            ? item
+            : {
+                ...item,
+                tasks: item.tasks.map((existing) =>
+                  existing.id === updatedTask.id ? updatedTask : existing,
+                ),
+              },
+        ),
+      )
+      setCommentText('')
+      const assignees = getTaskAssignees(updatedTask)
+      setCommentNotice(
+        assignees.length > 0 ? r.taskCommentSaved : r.taskCommentSavedNoAssignees,
+      )
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onSignOut()
+        return
+      }
+      setCommentError(
+        err instanceof ApiError
+          ? translateError(lang, err.code, err.accountRole, err.message)
+          : t.errors.TASK_COMMENT_FAILED,
+      )
+    } finally {
+      setSavingComment(false)
+    }
+  }
+
+  const renderTaskList = (tasks: ProjectTask[], compact = false, projectId?: string) => (
     <ul className={`reports-task-list ${compact ? 'reports-task-list-compact' : ''}`}>
-      {tasks.map((task) => (
-        <li className="reports-task-item" key={task.id}>
-          <div className="reports-task-main">
-            <strong>{task.title}</strong>
-            {task.description && <p>{task.description}</p>}
-          </div>
-          <div className="reports-task-side">
-            <span className={`reports-status-chip ${task.status.toLowerCase()}`}>
-              {taskStatusLabel(task.status)}
-            </span>
-            <span className="reports-task-dates">
-              {formatDate(task.startDate)} → {formatDate(task.deliveryDate)}
-            </span>
-            <div className="reports-task-progress">
-              <span>{Math.round(clampPercent(task.completionPercent))}%</span>
-              {renderProgress(task.completionPercent, 'compact task-progress')}
-              {(task.dailyReports?.length ?? 0) > 0 && <small>{r.dailyReportBasis}</small>}
+      {tasks.map((task) => {
+        const assignees = getTaskAssignees(task)
+        const commentsCount = task.comments?.length ?? 0
+        const hasUrgentComment = (task.comments ?? []).some(
+          (comment) => comment.priority === 'Urgent' || comment.priority === 'High',
+        )
+        const canOpen = Boolean(projectId)
+
+        const content = (
+          <>
+            <div className="reports-task-main">
+              <div className="reports-task-title-row">
+                <strong>{task.title}</strong>
+                {commentsCount > 0 && (
+                  <span
+                    className={`reports-task-comments-badge ${hasUrgentComment ? 'priority' : ''}`}
+                  >
+                    💬 {commentsCount} {r.taskCommentsCount}
+                  </span>
+                )}
+              </div>
+              {task.description && <p>{task.description}</p>}
+              <div className="reports-task-assignees">
+                {assignees.length === 0 ? (
+                  <span className="reports-task-assignee-chip empty">{r.unassignedTask}</span>
+                ) : (
+                  assignees.map((assignee) => (
+                    <span
+                      key={`${task.id}-${assignee.id || assignee.fullName}`}
+                      className="reports-task-assignee-chip"
+                    >
+                      👤 {assignee.fullName}
+                    </span>
+                  ))
+                )}
+              </div>
             </div>
-          </div>
-        </li>
-      ))}
+            <div className="reports-task-side">
+              <span className={`reports-status-chip ${task.status.toLowerCase()}`}>
+                {taskStatusLabel(task.status)}
+              </span>
+              <span className="reports-task-dates">
+                {formatDate(task.startDate)} → {formatDate(task.deliveryDate)}
+              </span>
+              <div className="reports-task-progress">
+                <span>{Math.round(clampPercent(task.completionPercent))}%</span>
+                {renderProgress(task.completionPercent, 'compact task-progress')}
+                {(task.dailyReports?.length ?? 0) > 0 && <small>{r.dailyReportBasis}</small>}
+              </div>
+              {canOpen && <span className="reports-task-open-hint">{r.openTaskAction}</span>}
+            </div>
+          </>
+        )
+
+        return (
+          <li key={task.id} className={canOpen ? 'reports-task-item-wrap' : undefined}>
+            {canOpen ? (
+              <button
+                type="button"
+                className="reports-task-item clickable"
+                onClick={() => openTaskDetail(projectId!, task.id)}
+              >
+                {content}
+              </button>
+            ) : (
+              <div className="reports-task-item">{content}</div>
+            )}
+          </li>
+        )
+      })}
     </ul>
   )
 
@@ -380,6 +635,65 @@ export function ReportsPage({
     detail?.kind === 'myProject'
       ? myTasksByProject.find((row) => row.project.id === detail.id) ?? null
       : null
+  const selectedMission =
+    detail?.kind === 'mission'
+      ? missions.find((mission) => mission.id === detail.id) ?? null
+      : null
+
+  const missionProgressPercent = (mission: Mission) => {
+    if (mission.tasks.length > 0) {
+      const doneCount = mission.tasks.filter((task) => task.isCompleted).length
+      return clampPercent((doneCount / mission.tasks.length) * 100)
+    }
+    return mission.status === 'Completed' ? 100 : 0
+  }
+
+  const filteredMissions = useMemo(() => {
+    const priority: Record<MissionStatus, number> = {
+      InProgress: 0,
+      Scheduled: 1,
+      Completed: 2,
+      Cancelled: 3,
+    }
+    return missions
+      .filter((mission) =>
+        missionStatusFilter === 'All' ? true : mission.status === missionStatusFilter,
+      )
+      .slice()
+      .sort(
+        (a, b) =>
+          priority[a.status] - priority[b.status] ||
+          b.scheduledAt.localeCompare(a.scheduledAt),
+      )
+  }, [missionStatusFilter, missions])
+  const selectedTaskContext = useMemo(() => {
+    if (!selectedTaskRef) return null
+    const project = projects.find((item) => item.id === selectedTaskRef.projectId)
+    if (!project) return null
+    const task = project.tasks.find((item) => item.id === selectedTaskRef.taskId)
+    if (!task) return null
+    return { project, task }
+  }, [projects, selectedTaskRef])
+  const selectedDailyReportContext = useMemo(() => {
+    if (!selectedDailyReportRef) return null
+    const project = projects.find((item) => item.id === selectedDailyReportRef.projectId)
+    if (!project) return null
+    const task = project.tasks.find((item) => item.id === selectedDailyReportRef.taskId)
+    if (!task) return null
+    const report = (task.dailyReports ?? []).find(
+      (item) => item.id === selectedDailyReportRef.reportId,
+    )
+    if (!report) return null
+    const member = project.employees.find((employee) => employee.id === report.userId)
+    const assignee = (task.assignees ?? []).find((item) => item.id === report.userId)
+    return {
+      project,
+      task,
+      report,
+      employeeName: member?.fullName || assignee?.fullName || report.userName,
+      department: member?.department || assignee?.department || '',
+    }
+  }, [projects, selectedDailyReportRef])
 
   const leaderboardRows = useMemo(
     () =>
@@ -402,6 +716,254 @@ export function ReportsPage({
       ...stats,
     }
   }, [employeeRows.length, projects])
+
+  const handlePrintProjectsReport = () => {
+    printReportDocument({
+      lang,
+      title: r.printProjectsBtn,
+      subtitle: r.managementProjectsSubtitle,
+      meta: [
+        { label: r.kpiProjects, value: managementKpis.projects },
+        { label: r.kpiEmployees, value: managementKpis.employees },
+        { label: r.overallCompletion, value: `${Math.round(managementKpis.completionPct)}%` },
+      ],
+      sections: [
+        {
+          columns:
+            lang === 'ar'
+              ? [
+                  'الترتيب',
+                  'اسم المشروع',
+                  'الموقع / القسم',
+                  'الحالة',
+                  'تاريخ البداية',
+                  'تاريخ التسليم',
+                  'الموظفون المسجلون',
+                  'نسبة الإنجاز',
+                ]
+              : [
+                  '#',
+                  'Project',
+                  'Location / Dept',
+                  'Status',
+                  'Start',
+                  'Delivery',
+                  'Registered employees',
+                  'Completion',
+                ],
+          rows: managementRows.map((row, index) => [
+            getProjectOrdinalLabel(index, lang),
+            row.project.name,
+            [row.project.location, row.project.department].filter(Boolean).join(' · ') || '—',
+            projectStatusLabel(row.project.status),
+            formatDate(row.project.startDate),
+            formatDate(row.project.deliveryDate),
+            row.employees
+              .map((employee) => employee.member.fullName)
+              .join(lang === 'ar' ? '، ' : ', ') || '—',
+            `${Math.round(row.stats.completionPct)}%`,
+          ]),
+          emptyText: r.noProjects,
+        },
+      ],
+    })
+  }
+
+  const handlePrintEmployeesReport = () => {
+    printReportDocument({
+      lang,
+      title: r.printEmployeesBtn,
+      subtitle: r.employeeReportSubtitle,
+      meta: [
+        { label: r.kpiEmployees, value: managementKpis.employees },
+        { label: r.kpiTasks, value: managementKpis.total },
+        { label: r.overallCompletion, value: `${Math.round(managementKpis.completionPct)}%` },
+      ],
+      sections: [
+        {
+          columns:
+            lang === 'ar'
+              ? [
+                  'الترتيب',
+                  'اسم الموظف',
+                  'القسم',
+                  'المشاريع المسجلة',
+                  'حالية',
+                  'معلقة',
+                  'مكتملة',
+                  'الإجمالي',
+                  'نسبة الإنجاز',
+                ]
+              : [
+                  'Rank',
+                  'Employee',
+                  'Department',
+                  'Projects',
+                  'Current',
+                  'Pending',
+                  'Completed',
+                  'Total',
+                  'Completion',
+                ],
+          rows: leaderboardRows.map((row, index) => [
+            index + 1,
+            row.member.fullName,
+            row.member.department || '—',
+            row.projects.map((p) => p.project.name).join('\n') || '—',
+            row.stats.current,
+            row.stats.pending,
+            row.stats.done,
+            row.stats.total,
+            `${Math.round(row.stats.completionPct)}%`,
+          ]),
+          emptyText: r.noEmployees,
+        },
+      ],
+    })
+  }
+
+  const handlePrintDailyByEmployeeReport = () => {
+    const allEntries = dailyReportGroups.flatMap((group) => group.entries)
+    const byEmployee = new Map<
+      string,
+      { employeeName: string; department: string; entries: DailyReportEntry[] }
+    >()
+    allEntries.forEach((entry) => {
+      const key = `${entry.employeeName}__${entry.department}`
+      const existing = byEmployee.get(key)
+      if (existing) {
+        existing.entries.push(entry)
+      } else {
+        byEmployee.set(key, {
+          employeeName: entry.employeeName,
+          department: entry.department,
+          entries: [entry],
+        })
+      }
+    })
+
+    const employeeSections = Array.from(byEmployee.values())
+      .sort((a, b) =>
+        a.employeeName.localeCompare(b.employeeName, lang === 'ar' ? 'ar' : 'en'),
+      )
+      .map((group) => ({
+        title: `${group.employeeName}${group.department ? ` — ${group.department}` : ''}`,
+        subtitle: `${group.entries.length} ${r.dailyReportsCount}`,
+        columns:
+          lang === 'ar'
+            ? ['التاريخ', 'المشروع', 'المهمة', 'الإنجاز', 'الملخص', 'الاعتماد']
+            : ['Date', 'Project', 'Task', 'Progress', 'Summary', 'Approval'],
+        rows: group.entries.map((entry) => [
+          formatDate(entry.report.reportDate),
+          entry.project.name,
+          entry.task.title,
+          `${Math.round(clampPercent(entry.report.completionPercent))}%`,
+          entry.report.summary || '—',
+          entry.report.completionPercent >= 100
+            ? entry.report.isApproved
+              ? r.reportApprovalApproved
+              : r.reportApprovalPending
+            : '—',
+        ]),
+      }))
+
+    printReportDocument({
+      lang,
+      title: r.printDailyBtn,
+      subtitle: r.dailyReportsSubtitle,
+      meta: [
+        { label: r.kpiEmployees, value: byEmployee.size },
+        { label: r.dailyReportsTitle, value: allEntries.length },
+      ],
+      sections:
+        employeeSections.length > 0
+          ? employeeSections
+          : [
+              {
+                columns: [],
+                rows: [],
+                emptyText: r.noDailyReports,
+              },
+            ],
+    })
+  }
+
+  const handlePrintActiveMissionsReport = () => {
+    const activeAndScheduled = missions
+      .filter((m) => m.status === 'InProgress' || m.status === 'Scheduled')
+      .slice()
+      .sort((a, b) => {
+        if (a.status !== b.status) return a.status === 'InProgress' ? -1 : 1
+        return a.scheduledAt.localeCompare(b.scheduledAt)
+      })
+
+    printReportDocument({
+      lang,
+      title: r.printMissionsBtn,
+      subtitle: r.kpiInProgressMissions,
+      meta: [
+        { label: r.kpiInProgressMissions, value: activeAndScheduled.length },
+        {
+          label: t.missions.statusLabels.InProgress,
+          value: activeAndScheduled.filter((m) => m.status === 'InProgress').length,
+        },
+        {
+          label: t.missions.statusLabels.Scheduled,
+          value: activeAndScheduled.filter((m) => m.status === 'Scheduled').length,
+        },
+      ],
+      sections: [
+        {
+          columns:
+            lang === 'ar'
+              ? [
+                  '#',
+                  'المأمورية',
+                  'الموظف المكلف',
+                  'الموقع',
+                  'الموعد',
+                  'المشروع / العميل',
+                  'الحالة',
+                  'المهام',
+                  'البريف',
+                ]
+              : [
+                  '#',
+                  'Mission',
+                  'Employee',
+                  'Location',
+                  'Scheduled',
+                  'Project / Client',
+                  'Status',
+                  'Tasks',
+                  'Brief',
+                ],
+          rows: activeAndScheduled.map((mission, index) => {
+            const doneTasks = mission.tasks.filter((task) => task.isCompleted).length
+            const projectClient = [
+              mission.projectName,
+              mission.clientName,
+              mission.clientContact,
+            ]
+              .filter(Boolean)
+              .join(' · ')
+            return [
+              index + 1,
+              mission.title || mission.projectName || mission.location,
+              [mission.employeeName, mission.employeeDepartment].filter(Boolean).join(' · '),
+              mission.location || '—',
+              formatDateTime(mission.scheduledAt),
+              projectClient || '—',
+              t.missions.statusLabels[mission.status],
+              `${doneTasks}/${mission.tasks.length}`,
+              mission.brief || '—',
+            ]
+          }),
+          emptyText: r.noMissionsReport,
+        },
+      ],
+    })
+  }
 
   const renderTabs = (
     tabs: { key: string; label: string }[],
@@ -480,7 +1042,7 @@ export function ReportsPage({
     </section>
   )
 
-  const renderProjectCard = (row: ProjectReportRow) => (
+  const renderProjectCard = (row: ProjectReportRow, index: number) => (
     <button
       type="button"
       className="reports-compact-card reports-project-card"
@@ -489,10 +1051,16 @@ export function ReportsPage({
     >
       <div className="reports-project-top">
         <div className="reports-project-identity">
+          <div className="reports-project-title-row">
+            <span className="reports-project-number-badge">
+              <span className="reports-project-number-num">{index + 1}</span>
+              <span>{getProjectOrdinalLabel(index, lang)}</span>
+            </span>
+          </div>
           <h3>{row.project.name}</h3>
           <p className="reports-project-meta">
-            {row.project.location || '?'}
-            {row.project.department ? ` ? ${row.project.department}` : ''}
+            {row.project.location || '—'}
+            {row.project.department ? ` · ${row.project.department}` : ''}
           </p>
         </div>
         <div
@@ -524,7 +1092,7 @@ export function ReportsPage({
     </button>
   )
 
-  const renderMyProjectCard = (row: EmployeeProjectView) => {
+  const renderMyProjectCard = (row: EmployeeProjectView, index: number) => {
     const stats = calculateTaskStats(row.tasks)
     const groups = groupedTasks(row.tasks)
     return (
@@ -536,10 +1104,16 @@ export function ReportsPage({
       >
         <div className="reports-project-top">
           <div className="reports-project-identity">
+            <div className="reports-project-title-row">
+              <span className="reports-project-number-badge">
+                <span className="reports-project-number-num">{index + 1}</span>
+                <span>{getProjectOrdinalLabel(index, lang)}</span>
+              </span>
+            </div>
             <h3>{row.project.name}</h3>
             <p className="reports-project-meta">
-              {row.project.location || '?'}
-              {row.project.department ? ` ? ${row.project.department}` : ''}
+              {row.project.location || '—'}
+              {row.project.department ? ` · ${row.project.department}` : ''}
             </p>
           </div>
           <div
@@ -664,11 +1238,11 @@ export function ReportsPage({
           </div>
         )}
 
-        <h4 className="reports-detail-subtitle">{r.projectsSectionTitle}</h4>
+        <h4 className="reports-detail-subtitle">{r.taskSectionLabel}</h4>
         {row.tasks.length === 0 ? (
           <p className="reports-no-tasks">{r.noTasks}</p>
         ) : (
-          renderTaskList(row.tasks, true)
+          renderTaskList(row.tasks, true, row.project.id)
         )}
       </div>
     </div>
@@ -729,7 +1303,7 @@ export function ReportsPage({
               {projectRow.tasks.length === 0 ? (
                 <p className="reports-no-tasks">{r.noEmployeeTasks}</p>
               ) : (
-                renderTaskList(projectRow.tasks, true)
+                renderTaskList(projectRow.tasks, true, projectRow.project.id)
               )}
             </div>
           ))}
@@ -794,7 +1368,7 @@ export function ReportsPage({
                 {groups[key].length === 0 ? (
                   <p className="reports-group-empty">?</p>
                 ) : (
-                  renderTaskList(groups[key], true)
+                  renderTaskList(groups[key], true, row.project.id)
                 )}
               </div>
             ))}
@@ -810,12 +1384,13 @@ export function ReportsPage({
         [
           { key: 'overview', label: r.tabOverview },
           { key: 'projects', label: r.tabProjects },
+          { key: 'missions', label: r.tabMissions },
         ],
         employeeTab,
-        (key) => setEmployeeTab(key as 'overview' | 'projects'),
+        (key) => setEmployeeTab(key as 'overview' | 'projects' | 'missions'),
       )}
 
-      {employeeTab === 'overview' ? (
+      {employeeTab === 'overview' && (
         <>
           {renderKpiGrid([
             { label: r.kpiProjects, value: employeeKpis.projects },
@@ -826,7 +1401,9 @@ export function ReportsPage({
           ])}
           {renderPerformance(employeeKpis, r.performanceTitle, r.performanceSubtitle)}
         </>
-      ) : (
+      )}
+
+      {employeeTab === 'projects' && (
         <section className="users-panel">
           <div className="panel-header">
             <div>
@@ -847,8 +1424,268 @@ export function ReportsPage({
           )}
         </section>
       )}
+
+      {employeeTab === 'missions' && renderMissionsReport()}
     </>
   )
+
+  const renderMissionsReport = () => {
+    const statusFilterOptions: { key: 'All' | MissionStatus; label: string }[] = isManagement
+      ? [
+          { key: 'All', label: r.missionsFilterAll },
+          { key: 'InProgress', label: t.missions.statusLabels.InProgress },
+          { key: 'Scheduled', label: t.missions.statusLabels.Scheduled },
+          { key: 'Completed', label: t.missions.statusLabels.Completed },
+          { key: 'Cancelled', label: t.missions.statusLabels.Cancelled },
+        ]
+      : [
+          { key: 'All', label: r.missionsFilterAll },
+          { key: 'InProgress', label: t.missions.statusLabels.InProgress },
+          { key: 'Scheduled', label: t.missions.statusLabels.Scheduled },
+        ]
+
+    return (
+      <section className="users-panel">
+          <div className="panel-header">
+            <div>
+              <h2>{r.missionsReportTitle}</h2>
+              <p>{r.missionsReportSubtitle}</p>
+            </div>
+            <div className="project-detail-head-actions">
+              <span className="missions-count-pill">{filteredMissions.length}</span>
+              {isManagement && (
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={handlePrintActiveMissionsReport}
+                >
+                  🖨 {r.printMissionsBtn}
+                </button>
+              )}
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => onNavigate('missions')}
+              >
+                {r.openMissionsPageBtn}
+              </button>
+            </div>
+          </div>
+
+          <div className="reports-tabs reports-subtabs" role="tablist">
+            {statusFilterOptions.map((option) => (
+              <button
+                key={option.key}
+                type="button"
+                role="tab"
+                aria-selected={missionStatusFilter === option.key}
+                className={`reports-tab ${missionStatusFilter === option.key ? 'active' : ''}`}
+                onClick={() => setMissionStatusFilter(option.key)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+
+          {missions.length === 0 ? (
+            <div className="reports-empty reports-empty-compact">
+              <p>{r.noMissionsReport}</p>
+            </div>
+          ) : filteredMissions.length === 0 ? (
+            <div className="reports-empty reports-empty-compact">
+              <p>{r.noMissionsFiltered}</p>
+            </div>
+          ) : (
+            <div className="reports-project-list">
+              {filteredMissions.map((mission) => {
+                const progress = missionProgressPercent(mission)
+                const doneTasks = mission.tasks.filter((task) => task.isCompleted).length
+                return (
+                  <button
+                    type="button"
+                    className="reports-compact-card reports-project-card"
+                    key={mission.id}
+                    onClick={() => setDetail({ kind: 'mission', id: mission.id })}
+                  >
+                    <div className="reports-project-top">
+                      <div className="reports-project-identity">
+                        <h3>{mission.title || mission.projectName || mission.location}</h3>
+                        <p className="reports-project-meta">
+                          {mission.employeeName}
+                          {mission.employeeDepartment ? ` · ${mission.employeeDepartment}` : ''}
+                          {mission.location ? ` · ${mission.location}` : ''}
+                        </p>
+                      </div>
+                      <div
+                        className="reports-project-ring"
+                        style={{ '--ring-pct': `${progress}%` } as CSSProperties}
+                        aria-label={`${Math.round(progress)}% ${r.completionRate}`}
+                      >
+                        <div className="reports-project-ring-inner">
+                          <strong>{Math.round(progress)}%</strong>
+                          <span>{r.completionRate}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="reports-project-badges">
+                      <span
+                        className={`mission-status-badge status-${mission.status.toLowerCase()}`}
+                      >
+                        {t.missions.statusLabels[mission.status]}
+                      </span>
+                      <span className="reports-count-badge">
+                        {formatDateTime(mission.scheduledAt)}
+                      </span>
+                      {mission.projectName && (
+                        <span className="reports-count-badge">{mission.projectName}</span>
+                      )}
+                      {mission.clientName && (
+                        <span className="reports-count-badge">{mission.clientName}</span>
+                      )}
+                      <span className="reports-view-details">{r.viewDetails}</span>
+                    </div>
+
+                    <div className="reports-task-summary">
+                      <span className="reports-task-pill current">
+                        {r.missionTasksSummary}: {doneTasks}/{mission.tasks.length}
+                      </span>
+                      <span className="reports-task-pill pending">
+                        {mission.notes.length} {r.missionNotesSummary}
+                      </span>
+                      <span className="reports-task-pill completed">
+                        {mission.files.length} {r.missionFilesSummary}
+                      </span>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </section>
+    )
+  }
+
+  const renderMissionDetailModal = (mission: Mission) => {
+    const progress = missionProgressPercent(mission)
+    return (
+      <div className="modal-backdrop" role="dialog" aria-modal="true">
+        <div className="modal-card reports-detail-modal">
+          <div className="reports-detail-head">
+            <div>
+              <p className="welcome-eyebrow">{t.missions.missionDetails}</p>
+              <h3>{mission.title || mission.projectName || mission.location}</h3>
+              <p className="reports-project-meta">
+                {mission.employeeName}
+                {mission.employeeDepartment ? ` · ${mission.employeeDepartment}` : ''}
+              </p>
+            </div>
+            <div className="project-detail-head-actions">
+              <span className={`mission-status-badge status-${mission.status.toLowerCase()}`}>
+                {t.missions.statusLabels[mission.status]}
+              </span>
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => {
+                  setDetail(null)
+                  onNavigate('missions')
+                }}
+              >
+                {r.openMissionsPageBtn}
+              </button>
+              <button type="button" className="ghost-btn" onClick={() => setDetail(null)}>
+                {r.closeDetails}
+              </button>
+            </div>
+          </div>
+
+          <div className="reports-detail-meta">
+            <div className="project-meta-item">
+              <span>{t.missions.labelLocation}</span>
+              <strong>{mission.location || '—'}</strong>
+            </div>
+            <div className="project-meta-item">
+              <span>{t.missions.labelTime}</span>
+              <strong>{formatDateTime(mission.scheduledAt)}</strong>
+            </div>
+            <div className="project-meta-item">
+              <span>{t.missions.labelProject}</span>
+              <strong>{mission.projectName || '—'}</strong>
+            </div>
+            <div className="project-meta-item">
+              <span>{t.missions.labelClient}</span>
+              <strong>{mission.clientName || '—'}</strong>
+            </div>
+            <div className="project-meta-item">
+              <span>{t.missions.labelContact}</span>
+              <strong>{mission.clientContact || '—'}</strong>
+            </div>
+            <div className="project-meta-item">
+              <span>{r.completionRate}</span>
+              <strong>{Math.round(progress)}%</strong>
+            </div>
+          </div>
+
+          {renderProgress(progress)}
+
+          {mission.brief && (
+            <>
+              <h4 className="reports-detail-subtitle">{t.missions.labelBrief}</h4>
+              <p className="reports-project-meta" style={{ whiteSpace: 'pre-wrap' }}>
+                {mission.brief}
+              </p>
+            </>
+          )}
+
+          <h4 className="reports-detail-subtitle">{t.missions.missionTasksTitle}</h4>
+          {mission.tasks.length === 0 ? (
+            <p className="reports-no-tasks">{t.missions.noMissionTasks}</p>
+          ) : (
+            <ul className="reports-task-list">
+              {mission.tasks.map((task) => (
+                <li
+                  className={`reports-task-item ${task.isCompleted ? 'done' : 'inprogress'}`}
+                  key={task.id}
+                >
+                  <div className="reports-task-main">
+                    <strong>{task.title}</strong>
+                    <small>{task.addedByName}</small>
+                  </div>
+                  <div className="reports-task-right">
+                    <span
+                      className={`reports-status-chip ${task.isCompleted ? 'done' : 'todo'}`}
+                    >
+                      {task.isCompleted ? r.statusCompleted : r.statusPending}
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <h4 className="reports-detail-subtitle">{t.missions.missionLogNotesTitle}</h4>
+          {mission.notes.length === 0 ? (
+            <p className="reports-no-tasks">{t.missions.noMissionNotes}</p>
+          ) : (
+            <ul className="reports-task-list">
+              {mission.notes.map((note) => (
+                <li className="reports-task-item" key={note.id}>
+                  <div className="reports-task-main">
+                    <strong>{note.authorName}</strong>
+                    <small>{note.content}</small>
+                  </div>
+                  <div className="reports-task-right">
+                    <small>{formatDateTime(note.createdAtUtc)}</small>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    )
+  }
 
   const renderDailyReportLog = () => (
     <section className="users-panel reports-daily-log-panel">
@@ -857,9 +1694,20 @@ export function ReportsPage({
           <h2>{r.dailyReportsTitle}</h2>
           <p>{r.dailyReportsSubtitle}</p>
         </div>
-        <span className="missions-count-pill">
-          {dailyReportGroups.reduce((total, group) => total + group.entries.length, 0)}
-        </span>
+        <div className="project-detail-head-actions">
+          <span className="missions-count-pill">
+            {dailyReportGroups.reduce((total, group) => total + group.entries.length, 0)}
+          </span>
+          {isManagement && (
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={handlePrintDailyByEmployeeReport}
+            >
+              🖨 {r.printDailyBtn}
+            </button>
+          )}
+        </div>
       </div>
 
       {dailyReportGroups.length === 0 ? (
@@ -877,29 +1725,52 @@ export function ReportsPage({
                 </span>
               </div>
               <ul className="reports-daily-list">
-                {group.entries.map((entry) => (
-                  <li className="reports-daily-item" key={entry.report.id}>
-                    <div className="reports-daily-employee">
-                      <strong>{entry.employeeName}</strong>
-                      <small>{entry.department || '—'}</small>
-                      {renderProgress(entry.report.completionPercent, 'micro')}
-                    </div>
-                    <div className="reports-daily-details">
-                      <div className="reports-daily-context">
-                        <span className="reports-daily-project">{entry.project.name}</span>
-                        <strong>{entry.task.title}</strong>
-                        <span className={`reports-status-chip ${entry.task.status.toLowerCase()}`}>
-                          {taskStatusLabel(entry.task.status)}
-                        </span>
-                      </div>
-                      <p>{entry.report.summary}</p>
-                    </div>
-                    <div className="reports-daily-progress">
-                      <span>{Math.round(clampPercent(entry.report.completionPercent))}%</span>
-                      <small>{r.reportProgressLabel}</small>
-                    </div>
-                  </li>
-                ))}
+                {group.entries.map((entry) => {
+                  const isComplete = entry.report.completionPercent >= 100
+                  return (
+                    <li className="reports-daily-item-wrap" key={entry.report.id}>
+                      <button
+                        type="button"
+                        className="reports-daily-item clickable"
+                        onClick={() =>
+                          openDailyReportDetail(entry.project.id, entry.task.id, entry.report.id)
+                        }
+                      >
+                        <div className="reports-daily-employee">
+                          <strong>{entry.employeeName}</strong>
+                          <small>{entry.department || '—'}</small>
+                          {renderProgress(entry.report.completionPercent, 'micro')}
+                        </div>
+                        <div className="reports-daily-details">
+                          <div className="reports-daily-context">
+                            <span className="reports-daily-project">{entry.project.name}</span>
+                            <strong>{entry.task.title}</strong>
+                            <span className={`reports-status-chip ${entry.task.status.toLowerCase()}`}>
+                              {taskStatusLabel(entry.task.status)}
+                            </span>
+                            {isComplete && (
+                              <span
+                                className={`report-approval-badge ${
+                                  entry.report.isApproved ? 'approved' : 'pending'
+                                }`}
+                              >
+                                {entry.report.isApproved
+                                  ? `✓ ${r.reportApprovalApproved}`
+                                  : `⏳ ${r.reportApprovalPending}`}
+                              </span>
+                            )}
+                          </div>
+                          <p>{entry.report.summary}</p>
+                        </div>
+                        <div className="reports-daily-progress">
+                          <span>{Math.round(clampPercent(entry.report.completionPercent))}%</span>
+                          <small>{r.reportProgressLabel}</small>
+                          <span className="reports-task-open-hint">{r.openReportAction}</span>
+                        </div>
+                      </button>
+                    </li>
+                  )
+                })}
               </ul>
             </article>
           ))}
@@ -916,6 +1787,7 @@ export function ReportsPage({
           { key: 'projects', label: r.tabProjects },
           { key: 'employees', label: r.tabEmployees },
           { key: 'daily', label: r.tabDaily },
+          { key: 'missions', label: r.tabMissions },
         ],
         managementTab,
         (key) => setManagementTab(key as ReportTab),
@@ -926,14 +1798,11 @@ export function ReportsPage({
           {renderKpiGrid([
             { label: r.kpiProjects, value: managementKpis.projects },
             {
-              label: r.kpiInProgressProjects,
-              value: managementKpis.inProgressProjects,
+              label: r.kpiInProgressMissions,
+              value: missions.filter(
+                (m) => m.status === 'InProgress' || m.status === 'Scheduled',
+              ).length,
               modifier: 'current',
-            },
-            {
-              label: r.kpiCompletedProjects,
-              value: managementKpis.completedProjects,
-              modifier: 'completed',
             },
             { label: r.kpiEmployees, value: managementKpis.employees },
             {
@@ -947,13 +1816,51 @@ export function ReportsPage({
             r.managementPerformanceTitle,
             r.managementPerformanceSubtitle,
           )}
+          <section className="users-panel reports-print-panel">
+            <div className="panel-header">
+              <div>
+                <h2>{r.printSectionTitle}</h2>
+                <p>{r.printSectionSubtitle}</p>
+              </div>
+            </div>
+            <div className="reports-print-actions">
+              <button type="button" className="ghost-btn" onClick={handlePrintProjectsReport}>
+                🖨 {r.printProjectsBtn}
+              </button>
+              <button type="button" className="ghost-btn" onClick={handlePrintEmployeesReport}>
+                🖨 {r.printEmployeesBtn}
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={handlePrintDailyByEmployeeReport}
+              >
+                🖨 {r.printDailyBtn}
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={handlePrintActiveMissionsReport}
+              >
+                🖨 {r.printMissionsBtn}
+              </button>
+            </div>
+          </section>
         </>
       )}
 
       {managementTab === 'projects' && (
         <section className="users-panel">
           <div className="panel-header">
-            <span className="missions-count-pill">{managementKpis.projects}</span>
+            <div>
+              <h2>{r.tabProjects}</h2>
+            </div>
+            <div className="project-detail-head-actions">
+              <span className="missions-count-pill">{managementKpis.projects}</span>
+              <button type="button" className="ghost-btn" onClick={handlePrintProjectsReport}>
+                🖨 {r.printProjectsBtn}
+              </button>
+            </div>
           </div>
 
           {managementRows.length === 0 ? (
@@ -975,7 +1882,12 @@ export function ReportsPage({
               <h2>{r.employeeReportTitle}</h2>
               <p>{r.employeeReportSubtitle}</p>
             </div>
-            <span className="missions-count-pill">{managementKpis.employees}</span>
+            <div className="project-detail-head-actions">
+              <span className="missions-count-pill">{managementKpis.employees}</span>
+              <button type="button" className="ghost-btn" onClick={handlePrintEmployeesReport}>
+                🖨 {r.printEmployeesBtn}
+              </button>
+            </div>
           </div>
 
           {leaderboardRows.length === 0 ? (
@@ -991,6 +1903,8 @@ export function ReportsPage({
       )}
 
       {managementTab === 'daily' && renderDailyReportLog()}
+
+      {managementTab === 'missions' && renderMissionsReport()}
     </>
   )
 
@@ -1008,9 +1922,9 @@ export function ReportsPage({
       <main className="dash-main home-main">
         <section className="home-hero reports-hero">
           <div className="reports-heading">
-            <p className="welcome-eyebrow">{isEmployee ? r.employeeBadge : r.badge}</p>
+            {isEmployee && <p className="welcome-eyebrow">{r.employeeBadge}</p>}
             <h1>{isEmployee ? r.employeeTitle : r.title}</h1>
-            <p className="home-hero-subtitle">{isEmployee ? r.employeeSubtitle : r.subtitle}</p>
+            {isEmployee && <p className="home-hero-subtitle">{r.employeeSubtitle}</p>}
           </div>
           {signedIn ? (
             <button type="button" className="ghost-btn" onClick={() => void load()}>
@@ -1064,6 +1978,398 @@ export function ReportsPage({
       {selectedProjectRow && renderProjectDetailModal(selectedProjectRow)}
       {selectedEmployeeRow && renderEmployeeDetailModal(selectedEmployeeRow)}
       {selectedMyProjectRow && renderMyProjectDetailModal(selectedMyProjectRow)}
+      {selectedMission && renderMissionDetailModal(selectedMission)}
+      {selectedTaskContext && (() => {
+        const { project, task } = selectedTaskContext
+        const assignees = getTaskAssignees(task)
+        const comments = task.comments ?? []
+        const reports = task.dailyReports ?? []
+        return (
+          <div className="modal-backdrop reports-task-modal-backdrop" role="dialog" aria-modal="true">
+            <div className="modal-card reports-detail-modal reports-task-detail-modal">
+              <div className="reports-detail-head">
+                <div>
+                  <p className="welcome-eyebrow">{r.taskDetailsTitle}</p>
+                  <h3>{task.title}</h3>
+                  <p className="reports-project-meta">{project.name}</p>
+                </div>
+                <div className="project-detail-head-actions">
+                  <span className={`reports-status-chip ${task.status.toLowerCase()}`}>
+                    {taskStatusLabel(task.status)}
+                  </span>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => {
+                      setSelectedTaskRef(null)
+                      setCommentError(null)
+                      setCommentNotice(null)
+                    }}
+                  >
+                    {r.backToProject}
+                  </button>
+                </div>
+              </div>
+
+              <div className="reports-detail-meta">
+                <div className="project-meta-item">
+                  <span>{d.projectStart}</span>
+                  <strong>{formatDate(task.startDate)}</strong>
+                </div>
+                <div className="project-meta-item">
+                  <span>{d.projectDelivery}</span>
+                  <strong>{formatDate(task.deliveryDate)}</strong>
+                </div>
+                <div className="project-meta-item">
+                  <span>{r.completionRate}</span>
+                  <strong>{Math.round(clampPercent(task.completionPercent))}%</strong>
+                </div>
+                <div className="project-meta-item">
+                  <span>{r.assignedEmployees}</span>
+                  <strong>{assignees.length}</strong>
+                </div>
+              </div>
+
+              {renderProgress(task.completionPercent)}
+
+              {task.description && <p className="project-detail-desc">{task.description}</p>}
+
+              <h4 className="reports-detail-subtitle">{r.assignedEmployees}</h4>
+              <div className="reports-task-assignees modal-assignees">
+                {assignees.length === 0 ? (
+                  <span className="reports-task-assignee-chip empty">{r.unassignedTask}</span>
+                ) : (
+                  assignees.map((assignee) => (
+                    <span
+                      key={`${task.id}-modal-${assignee.id || assignee.fullName}`}
+                      className="reports-task-assignee-chip"
+                    >
+                      👤 {assignee.fullName}
+                      {assignee.department ? ` · ${assignee.department}` : ''}
+                    </span>
+                  ))
+                )}
+              </div>
+
+              <section className="task-comments-section">
+                <div className="task-comments-head">
+                  <div>
+                    <h4>{r.taskCommentsTitle}</h4>
+                    <p>{r.taskCommentsSubtitle}</p>
+                  </div>
+                  <span className="reports-count-badge">
+                    {comments.length} {r.taskCommentsCount}
+                  </span>
+                </div>
+
+                {isManagement && (
+                  <form
+                    className="task-comment-form"
+                    onSubmit={(event) => {
+                      event.preventDefault()
+                      void handleSubmitTaskComment(project, task)
+                    }}
+                  >
+                    <div className="task-priority-row">
+                      <span>{r.taskCommentPriorityLabel}</span>
+                      <div className="task-priority-pills" role="group">
+                        {(['Normal', 'High', 'Urgent'] as TaskCommentPriority[]).map((level) => (
+                          <button
+                            key={level}
+                            type="button"
+                            className={`task-priority-pill ${level.toLowerCase()} ${
+                              commentPriority === level ? 'active' : ''
+                            }`}
+                            onClick={() => setCommentPriority(level)}
+                          >
+                            {priorityLabel(level)}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="task-comment-presets">
+                      <button
+                        type="button"
+                        className="task-preset-chip"
+                        onClick={() => {
+                          setCommentPriority('High')
+                          setCommentText(r.taskCommentPresetSpeed)
+                        }}
+                      >
+                        ⚡ {r.taskCommentPriorityHigh}
+                      </button>
+                      <button
+                        type="button"
+                        className="task-preset-chip urgent"
+                        onClick={() => {
+                          setCommentPriority('Urgent')
+                          setCommentText(r.taskCommentPresetUrgent)
+                        }}
+                      >
+                        🚨 {r.taskCommentPriorityUrgent}
+                      </button>
+                    </div>
+
+                    <textarea
+                      rows={3}
+                      value={commentText}
+                      placeholder={r.taskCommentPlaceholder}
+                      onChange={(event) => setCommentText(event.target.value)}
+                    />
+
+                    {assignees.length > 0 ? (
+                      <p className="task-comment-notify-info">
+                        🔔 {r.taskCommentNotifyTarget}{' '}
+                        <strong>{assignees.map((a) => a.fullName).join('، ')}</strong>
+                      </p>
+                    ) : (
+                      <p className="task-comment-notify-info warning">
+                        {r.taskCommentNoAssigneesWarning}
+                      </p>
+                    )}
+
+                    {commentError && <div className="alert-error">{commentError}</div>}
+                    {commentNotice && <div className="alert-success">{commentNotice}</div>}
+
+                    <div className="task-comment-actions">
+                      <button
+                        type="submit"
+                        className="primary-btn"
+                        disabled={savingComment}
+                      >
+                        {savingComment ? r.taskCommentSending : r.taskCommentSubmit}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {comments.length === 0 ? (
+                  <p className="reports-no-tasks">{r.taskCommentsEmpty}</p>
+                ) : (
+                  <ul className="task-comment-list">
+                    {comments.map((comment) => (
+                      <li
+                        key={comment.id}
+                        className={`task-comment-item priority-${comment.priority.toLowerCase()}`}
+                      >
+                        <div className="task-comment-item-head">
+                          <span
+                            className={`task-comment-priority-badge ${comment.priority.toLowerCase()}`}
+                          >
+                            {priorityLabel(comment.priority)}
+                          </span>
+                          <strong>{comment.authorName}</strong>
+                          <span className="task-comment-time">
+                            {formatDateTime(comment.createdAtUtc)}
+                          </span>
+                        </div>
+                        <p>{comment.content}</p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              <h4 className="reports-detail-subtitle">{d.dailyReportHistory}</h4>
+              {approvalError && <div className="alert-error">{approvalError}</div>}
+              {approvalNotice && <div className="alert-success">{approvalNotice}</div>}
+              {reports.length === 0 ? (
+                <p className="reports-no-tasks">{d.dailyReportEmpty}</p>
+              ) : (
+                <ul className="daily-report-list">
+                  {reports.map((report) => {
+                    const isComplete = report.completionPercent >= 100
+                    return (
+                      <li key={report.id}>
+                        <div className="daily-report-row-head">
+                          <strong>{formatDate(report.reportDate)}</strong>
+                          <div className="daily-report-head-badges">
+                            {isComplete && (
+                              <span
+                                className={`report-approval-badge ${
+                                  report.isApproved ? 'approved' : 'pending'
+                                }`}
+                              >
+                                {report.isApproved
+                                  ? `✓ ${r.reportApprovalApproved}`
+                                  : `⏳ ${r.reportApprovalPending}`}
+                              </span>
+                            )}
+                            <span className="daily-report-percent">{report.completionPercent}%</span>
+                          </div>
+                        </div>
+                        <span className="daily-report-user">{report.userName}</span>
+                        <p>{report.summary}</p>
+                        {isComplete && isManagement && !report.isApproved && (
+                          <div className="daily-report-approve-row">
+                            <button
+                              type="button"
+                              className="primary-btn report-approve-inline-btn"
+                              disabled={approvingReportId === report.id}
+                              onClick={() =>
+                                void handleApproveReport(project.id, task.id, report.id)
+                              }
+                            >
+                              {approvingReportId === report.id
+                                ? r.reportApprovingBtn
+                                : `✓ ${r.reportApproveBtn}`}
+                            </button>
+                          </div>
+                        )}
+                        {isComplete && report.isApproved && report.approvedByName && (
+                          <small className="daily-report-approved-meta">
+                            {r.reportApprovedByLabel} {report.approvedByName}
+                            {report.approvedAtUtc
+                              ? ` · ${formatDateTime(report.approvedAtUtc)}`
+                              : ''}
+                          </small>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </div>
+          </div>
+        )
+      })()}
+      {selectedDailyReportContext && (() => {
+        const { project, task, report, employeeName, department } = selectedDailyReportContext
+        const isComplete = report.completionPercent >= 100
+        return (
+          <div
+            className="modal-backdrop reports-daily-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="modal-card reports-detail-modal reports-daily-detail-modal">
+              <div className="reports-detail-head">
+                <div>
+                  <p className="welcome-eyebrow">{r.reportDetailsTitle}</p>
+                  <h3>{task.title}</h3>
+                  <p className="reports-project-meta">{project.name}</p>
+                </div>
+                <div className="project-detail-head-actions">
+                  <span className={`reports-status-chip ${task.status.toLowerCase()}`}>
+                    {taskStatusLabel(task.status)}
+                  </span>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => {
+                      setSelectedDailyReportRef(null)
+                      setApprovalError(null)
+                      setApprovalNotice(null)
+                    }}
+                  >
+                    {r.closeDetails}
+                  </button>
+                </div>
+              </div>
+
+              <div className="reports-detail-meta">
+                <div className="project-meta-item">
+                  <span>{r.reportEmployeeLabel}</span>
+                  <strong>{employeeName}</strong>
+                </div>
+                <div className="project-meta-item">
+                  <span>{r.reportDepartmentLabel}</span>
+                  <strong>{department || '—'}</strong>
+                </div>
+                <div className="project-meta-item">
+                  <span>{r.reportDateLabel}</span>
+                  <strong>{formatDate(report.reportDate)}</strong>
+                </div>
+                <div className="project-meta-item">
+                  <span>{r.reportSubmittedAtLabel}</span>
+                  <strong>{formatDateTime(report.createdAtUtc)}</strong>
+                </div>
+                <div className="project-meta-item">
+                  <span>{r.reportProgressLabel}</span>
+                  <strong>{Math.round(clampPercent(report.completionPercent))}%</strong>
+                </div>
+              </div>
+
+              {renderProgress(report.completionPercent)}
+
+              <section className="report-summary-box">
+                <h4>{r.reportSummaryLabel}</h4>
+                <p>{report.summary}</p>
+              </section>
+
+              {isComplete && (
+                <section
+                  className={`report-approval-card ${
+                    report.isApproved ? 'approved' : 'pending'
+                  }`}
+                >
+                  <div className="report-approval-card-head">
+                    <h4>{r.reportApprovalTitle}</h4>
+                    <span
+                      className={`report-approval-badge ${
+                        report.isApproved ? 'approved' : 'pending'
+                      }`}
+                    >
+                      {report.isApproved
+                        ? `✓ ${r.reportApprovalApproved}`
+                        : `⏳ ${r.reportApprovalPending}`}
+                    </span>
+                  </div>
+
+                  {report.isApproved ? (
+                    <div className="report-approval-done">
+                      <p>{r.reportApprovalDoneText}</p>
+                      <small>
+                        {r.reportApprovedByLabel} <strong>{report.approvedByName || '—'}</strong>
+                        {report.approvedAtUtc
+                          ? ` · ${formatDateTime(report.approvedAtUtc)}`
+                          : ''}
+                      </small>
+                    </div>
+                  ) : (
+                    <>
+                      <p>{r.reportApprovalHint}</p>
+                      {approvalError && <div className="alert-error">{approvalError}</div>}
+                      {isManagement && (
+                        <div className="report-approval-actions">
+                          <button
+                            type="button"
+                            className="primary-btn"
+                            disabled={approvingReportId === report.id}
+                            onClick={() =>
+                              void handleApproveReport(project.id, task.id, report.id)
+                            }
+                          >
+                            {approvingReportId === report.id
+                              ? r.reportApprovingBtn
+                              : `✓ ${r.reportApproveBtn}`}
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </section>
+              )}
+
+              {approvalNotice && <div className="alert-success">{approvalNotice}</div>}
+
+              <div className="report-detail-footer">
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={() => {
+                    setSelectedDailyReportRef(null)
+                    openTaskDetail(project.id, task.id)
+                  }}
+                >
+                  {r.openTaskFromReportBtn}
+                </button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
     </div>
   )
 }

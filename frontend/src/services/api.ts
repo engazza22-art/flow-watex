@@ -145,6 +145,15 @@ export function approveProjectApi(token: string, projectId: string): Promise<Pro
   })
 }
 
+export function deleteProjectApi(token: string, projectId: string): Promise<void> {
+  return requestJson<void>(`/api/projects/${projectId}`, {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  })
+}
+
 export function addProjectEmployeesApi(
   token: string,
   projectId: string,
@@ -167,6 +176,27 @@ export function createTaskApi(
 ): Promise<ProjectTask> {
   return requestJson<ProjectTask>(`/api/projects/${projectId}/tasks`, {
     method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateTaskApi(
+  token: string,
+  projectId: string,
+  taskId: string,
+  payload: {
+    title: string
+    description: string
+    startDate: string | null
+    deliveryDate: string | null
+  },
+): Promise<ProjectTask> {
+  return requestJson<ProjectTask>(`/api/projects/${projectId}/tasks/${taskId}`, {
+    method: 'PATCH',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,

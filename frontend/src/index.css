@@ -1,20 +1,20 @@
 :root {
-  /* Light theme with an electric-current palette */
-  --bg-deep: #eef4fb;
+  /* Light theme with a deep-teal & copper-amber electrical engineering palette */
+  --bg-deep: #eef4f6;
   --bg-surface: #ffffff;
   --bg-elevated: #ffffff;
   --border-subtle: rgba(15, 23, 42, 0.1);
   --text-primary: #0f172a;
-  --text-secondary: #52627a;
-  --text-muted: #77869c;
-  --emp-accent: #0284c7;
-  --emp-soft: rgba(2, 132, 199, 0.1);
-  --mgt-accent: #d97706;
-  --mgt-soft: rgba(217, 119, 6, 0.1);
+  --text-secondary: #4b5e6b;
+  --text-muted: #708491;
+  --emp-accent: #0d9488;
+  --emp-soft: rgba(13, 148, 136, 0.12);
+  --mgt-accent: #b45309;
+  --mgt-soft: rgba(180, 83, 9, 0.12);
   --ok-color: #15803d;
   --err-color: #dc2626;
   --spark: #f59e0b;
-  --spark-soft: rgba(245, 158, 11, 0.12);
+  --spark-soft: rgba(245, 158, 11, 0.14);
   --sans: 'Segoe UI', Tahoma, system-ui, -apple-system, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   color-scheme: light;

@@ -620,6 +620,7 @@ export function EmployeePortal({
         lang={lang}
         token={token}
         user={user}
+        activeRoute="dashboard"
         onToggleLang={onToggleLang}
         onNavigate={onNavigate}
         onSignOut={onSignOut}

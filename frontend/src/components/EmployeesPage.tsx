@@ -1,4 +1,5 @@
 import { AppTopbar } from './AppTopbar'
+import { UserAccountsPanel } from './UserAccountsPanel'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { translateError, translations } from '../i18n/translations'
 import { ApiError, fetchProjectsApi, fetchUsersApi } from '../services/api'
@@ -194,6 +195,7 @@ export function EmployeesPage({
         lang={lang}
         token={token}
         user={user}
+        activeRoute="employees"
         onToggleLang={onToggleLang}
         onNavigate={onNavigate}
         onSignOut={onSignOut}
@@ -328,6 +330,13 @@ export function EmployeesPage({
             )}
           </section>
         )}
+
+        <UserAccountsPanel
+          lang={lang}
+          token={token}
+          currentUserId={user.id}
+          onSignOut={onSignOut}
+        />
       </main>
 
       {selectedRow && (

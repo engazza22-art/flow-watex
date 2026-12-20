@@ -382,6 +382,20 @@ public sealed class CreateTaskRequest
     public DateTime? DeliveryDate { get; set; }
 }
 
+public sealed class UpdateTaskRequest
+{
+    [Required]
+    [StringLength(200, MinimumLength = 2)]
+    public string Title { get; set; } = string.Empty;
+
+    [StringLength(1000)]
+    public string Description { get; set; } = string.Empty;
+
+    public DateTime? StartDate { get; set; }
+
+    public DateTime? DeliveryDate { get; set; }
+}
+
 public sealed class UpdateTaskStatusRequest
 {
     [Required]

@@ -142,7 +142,9 @@ export function LoginPage({ lang, onToggleLang, onLoginSuccess }: LoginPageProps
       <div className="auth-topbar">
         <div className="brand-mark">
           <span className="brand-dot" aria-hidden="true" />
-          <span className="brand-name">{t.brandName}</span>
+          <span className="brand-name">
+            {t.brandName} <span className="brand-watex">{t.brandSubName}</span>
+          </span>
           <span className="brand-sep">·</span>
           <span className="brand-sub">{t.brandTagline}</span>
         </div>

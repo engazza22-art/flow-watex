@@ -16,79 +16,68 @@ export function HomePage({ lang, token, user, onToggleLang, onNavigate, onSignOu
   const h = t.home
 
   return (
-    <div className="dash-shell home-shell">
+    <div className="dash-shell home-shell home-page-shell">
       <AppTopbar
         lang={lang}
         token={token}
         user={user}
+        activeRoute="home"
         onToggleLang={onToggleLang}
         onNavigate={onNavigate}
         onSignOut={onSignOut}
       />
 
       <main className="dash-main home-main">
-        <section className="home-hero">
-          <p className="welcome-eyebrow">{h.heroEyebrow}</p>
-          <h1>{h.heroTitle}</h1>
-          <p className="home-hero-subtitle">{h.heroSubtitle}</p>
-        </section>
+        <section className="home-hero home-hero-electric">
+          <div className="home-hero-content">
+            <p className="welcome-eyebrow">{h.heroEyebrow}</p>
+            <h1>{h.heroTitle}</h1>
+            <p className="home-hero-subtitle">{h.heroSubtitle}</p>
 
-        <section className="users-panel home-links-panel">
-          <div className="panel-header">
-            <div>
-              <h2>{h.quickLinksTitle}</h2>
-              <p>{h.quickLinksSubtitle}</p>
-            </div>
-          </div>
-
-          <div className="home-link-grid">
-            <article className="home-link-card dashboard-link">
-              <span className="home-link-icon" aria-hidden="true">
-                ◫
-              </span>
-              <h3>{h.dashboardTitle}</h3>
-              <p>{h.dashboardDesc}</p>
+            <nav className="home-stacked-links" aria-label={h.quickLinksTitle}>
               <button
                 type="button"
-                className="primary-btn home-link-btn"
+                className="home-stacked-link"
                 onClick={() => onNavigate('dashboard')}
               >
-                {h.dashboardAction}
+                <svg className="home-stacked-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                  <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                  <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                  <rect x="14" y="14" width="7" height="7" rx="1.5" />
+                </svg>
+                <span>{h.dashboardTitle}</span>
               </button>
-            </article>
 
-            <article className="home-link-card reports-link">
-              <span className="home-link-icon" aria-hidden="true">
-                ▤
-              </span>
-              <h3>{h.reportsTitle}</h3>
-              <p>{h.reportsDesc}</p>
               <button
                 type="button"
-                className="ghost-btn home-link-btn"
+                className="home-stacked-link"
                 onClick={() => onNavigate('reports')}
               >
-                {h.reportsAction}
+                <svg className="home-stacked-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 3v18h18" />
+                  <path d="M7 15v-4" />
+                  <path d="M12 15V7" />
+                  <path d="M17 15v-2" />
+                </svg>
+                <span>{h.reportsTitle}</span>
               </button>
-            </article>
 
-            <article className="home-link-card missions-link">
-              <span className="home-link-icon" aria-hidden="true">
-                ➤
-              </span>
-              <h3>{h.missionsTitle}</h3>
-              <p>{h.missionsDesc}</p>
               <button
                 type="button"
-                className="ghost-btn home-link-btn"
+                className="home-stacked-link"
                 onClick={() => onNavigate('missions')}
               >
-                {h.missionsAction}
+                <svg className="home-stacked-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 21s-6-5.3-6-10.5a6 6 0 1 1 12 0C18 15.7 12 21 12 21Z" />
+                  <circle cx="12" cy="10.5" r="2.2" />
+                </svg>
+                <span>{h.missionsTitle}</span>
               </button>
-            </article>
-          </div>
+            </nav>
 
-          <p className="home-hint">{h.portalHint}</p>
+            <p className="home-hint">{h.portalHint}</p>
+          </div>
         </section>
       </main>
     </div>

@@ -335,6 +335,52 @@ public sealed class ProjectStore
         return (ToDomain(task), null);
     }
 
+    public async Task<(ProjectTask? Task, string? Error)> UpdateTaskAsync(
+        Guid projectId,
+        Guid taskId,
+        UpdateTaskRequest request,
+        Guid? actorId,
+        string actorUsername)
+    {
+        await using FlowDbContext db = await _dbFactory.CreateDbContextAsync();
+        ProjectRecord? project = await db.Projects
+            .Include(p => p.Tasks)
+                .ThenInclude(t => t.Assignees)
+            .Include(p => p.Tasks)
+                .ThenInclude(t => t.DailyReports)
+            .Include(p => p.Tasks)
+                .ThenInclude(t => t.Comments)
+            .FirstOrDefaultAsync(p => p.Id == projectId);
+
+        if (project is null)
+        {
+            return (null, "PROJECT_NOT_FOUND");
+        }
+
+        ProjectTaskRecord? task = project.Tasks.FirstOrDefault(t => t.Id == taskId);
+        if (task is null)
+        {
+            return (null, "TASK_NOT_FOUND");
+        }
+
+        task.Title = request.Title.Trim();
+        task.Description = request.Description?.Trim() ?? string.Empty;
+        task.StartDate = request.StartDate;
+        task.DeliveryDate = request.DeliveryDate;
+
+        db.LogAudit(
+            actorId,
+            actorUsername ?? string.Empty,
+            "TASK_UPDATED",
+            "ProjectTask",
+            task.Id.ToString(),
+            $"ProjectId={project.Id}; Title='{TrimForAudit(task.Title)}'; " +
+            $"Start={FormatDate(task.StartDate)}; Delivery={FormatDate(task.DeliveryDate)}.");
+
+        await db.SaveChangesAsync();
+        return (ToDomain(task), null);
+    }
+
     public async Task<(ProjectTask? Task, string? Error)> UpdateTaskStatusAsync(
         Guid projectId,
         Guid taskId,
@@ -849,7 +895,7 @@ public sealed class ProjectStore
 
         if (string.Equals(status, TaskStatuses.InProgress, StringComparison.OrdinalIgnoreCase))
         {
-            return 25;
+            return 0;
         }
 
         return 0;
@@ -1007,6 +1053,66 @@ public sealed class ProjectStore
 
         await db.SaveChangesAsync();
         return (ToDomain(project), null);
+    }
+
+    public async Task<string?> DeleteProjectAsync(
+        Guid projectId,
+        Guid? actorId,
+        string actorUsername)
+    {
+        await using FlowDbContext db = await _dbFactory.CreateDbContextAsync();
+        ProjectRecord? project = await db.Projects
+            .FirstOrDefaultAsync(p => p.Id == projectId);
+
+        if (project is null)
+        {
+            return "PROJECT_NOT_FOUND";
+        }
+
+        List<MissionRecord> linkedMissions = await db.Missions
+            .Where(m => m.ProjectId == projectId)
+            .ToListAsync();
+        foreach (MissionRecord mission in linkedMissions)
+        {
+            mission.ProjectId = null;
+        }
+
+        List<NotificationRecord> relatedNotifications = await db.Notifications
+            .Where(n => n.RelatedProjectId == projectId)
+            .ToListAsync();
+        if (relatedNotifications.Count > 0)
+        {
+            db.Notifications.RemoveRange(relatedNotifications);
+        }
+
+        db.Projects.Remove(project);
+        db.AuditLogs.Add(new AuditLogRecord
+        {
+            OccurredAtUtc = DateTime.UtcNow,
+            UserId = actorId,
+            Username = actorUsername,
+            Action = "ProjectDeleted",
+            EntityType = "Project",
+            EntityId = project.Id.ToString(),
+            Details = $"Deleted project '{TrimForAudit(project.Name)}'."
+        });
+
+        await db.SaveChangesAsync();
+
+        string projectDir = Path.Combine(_projectsStorageRoot, projectId.ToString("N"));
+        if (Directory.Exists(projectDir))
+        {
+            try
+            {
+                Directory.Delete(projectDir, recursive: true);
+            }
+            catch
+            {
+                // Best-effort cleanup of on-disk files after database deletion.
+            }
+        }
+
+        return null;
     }
 
     public async Task<(ProjectFileRecord? Meta, string? DiskPath)> GetFileAsync(Guid projectId, Guid fileId)

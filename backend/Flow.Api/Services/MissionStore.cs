@@ -576,12 +576,27 @@ public sealed class MissionStore
             return (null, null, "MISSION_ALREADY_CONVERTED");
         }
 
-        string rawName = !string.IsNullOrWhiteSpace(mission.Title)
+        string missionName = !string.IsNullOrWhiteSpace(mission.Title)
             ? mission.Title.Trim()
             : !string.IsNullOrWhiteSpace(mission.ProjectName)
                 ? mission.ProjectName.Trim()
-                : mission.Location.Trim();
-        if (string.IsNullOrWhiteSpace(rawName))
+                : string.Empty;
+        string missionLocation = mission.Location?.Trim() ?? string.Empty;
+
+        string rawName;
+        if (!string.IsNullOrWhiteSpace(missionName) && !string.IsNullOrWhiteSpace(missionLocation))
+        {
+            rawName = $"{missionName} - {missionLocation}";
+        }
+        else if (!string.IsNullOrWhiteSpace(missionName))
+        {
+            rawName = missionName;
+        }
+        else if (!string.IsNullOrWhiteSpace(missionLocation))
+        {
+            rawName = missionLocation;
+        }
+        else
         {
             rawName = $"Mission {mission.Id.ToString("N")[..6]}";
         }

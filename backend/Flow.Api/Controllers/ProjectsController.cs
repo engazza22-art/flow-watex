@@ -207,6 +207,21 @@ public sealed class ProjectsController(ProjectStore projectStore, UserStore user
         return Ok(ProjectDto.FromProject(project));
     }
 
+    [HttpDelete("{id:guid}")]
+    [Authorize(Roles = UserRoles.Management)]
+    public async Task<IActionResult> DeleteProject(Guid id)
+    {
+        (Guid? actorId, string actorUsername) = CurrentActor();
+        string? error = await projectStore.DeleteProjectAsync(id, actorId, actorUsername);
+
+        if (error == "PROJECT_NOT_FOUND")
+        {
+            return NotFound(new { code = "PROJECT_NOT_FOUND", message = "Project not found." });
+        }
+
+        return NoContent();
+    }
+
     [HttpPost("{id:guid}/employees")]
     [Authorize(Roles = UserRoles.Management)]
     public async Task<IActionResult> AddEmployees(
@@ -330,6 +345,37 @@ public sealed class ProjectsController(ProjectStore projectStore, UserStore user
         }
 
         return CreatedAtAction(nameof(GetAll), new { id = task.Id }, ProjectTaskDto.FromTask(task));
+    }
+
+    [HttpPatch("{id:guid}/tasks/{taskId:guid}")]
+    [Authorize(Roles = UserRoles.Management)]
+    public async Task<IActionResult> UpdateTask(Guid id, Guid taskId, [FromBody] UpdateTaskRequest request)
+    {
+        if (request.StartDate.HasValue &&
+            request.DeliveryDate.HasValue &&
+            request.DeliveryDate.Value < request.StartDate.Value)
+        {
+            return BadRequest(new
+            {
+                code = "INVALID_DATE_RANGE",
+                message = "Delivery date cannot be earlier than start date."
+            });
+        }
+
+        (Guid? actorId, string actorUsername) = CurrentActor();
+        (ProjectTask? task, string? error) = await projectStore.UpdateTaskAsync(id, taskId, request, actorId, actorUsername);
+
+        if (error == "PROJECT_NOT_FOUND")
+        {
+            return NotFound(new { code = error, message = "Project not found." });
+        }
+
+        if (error == "TASK_NOT_FOUND" || task is null)
+        {
+            return NotFound(new { code = "TASK_NOT_FOUND", message = "Task not found." });
+        }
+
+        return Ok(ProjectTaskDto.FromTask(task));
     }
 
     [HttpPost("{id:guid}/tasks/{taskId:guid}/start")]

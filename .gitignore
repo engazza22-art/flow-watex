@@ -5,6 +5,8 @@ obj/
 *.suo
 .vs/
 backend/Flow.Api/App_Data/
+backend/Flow.Api/wwwroot/
+lan-release/
 
 # Node / React
 node_modules/

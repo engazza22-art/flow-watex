@@ -1914,6 +1914,7 @@ export function ReportsPage({
         lang={lang}
         token={token}
         user={user}
+        activeRoute="reports"
         onToggleLang={onToggleLang}
         onNavigate={onNavigate}
         onSignOut={onSignOut}

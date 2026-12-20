@@ -119,7 +119,7 @@ export function MissionsPage({
   const [formError, setFormError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
-  const [filter, setFilter] = useState<'All' | 'Past' | 'Upcoming'>('All')
+  const [filter, setFilter] = useState<'Upcoming' | 'Past'>('Upcoming')
   const [search, setSearch] = useState('')
   const [uploadingMissionId, setUploadingMissionId] = useState<string | null>(null)
   const [downloadingFileId, setDownloadingFileId] = useState<string | null>(null)
@@ -248,15 +248,6 @@ export function MissionsPage({
       mission.status === 'Cancelled' ||
       new Date(mission.scheduledAt).getTime() < Date.now(),
     [],
-  )
-
-  const pastMissions = useMemo(
-    () =>
-      missions
-        .filter(isPastMission)
-        .sort((a, b) => new Date(b.scheduledAt).getTime() - new Date(a.scheduledAt).getTime())
-        .slice(0, 4),
-    [isPastMission, missions],
   )
 
   const kpis = useMemo(
@@ -571,29 +562,31 @@ export function MissionsPage({
         setOpenMissionId(mission.id)
       }}
     >
-      <div className="mission-compact-head">
-        <h3>{mission.title}</h3>
-        <span className={`mission-status-badge status-${mission.status.toLowerCase()}`}>
-          {statusLabel(mission.status)}
-        </span>
-      </div>
+      <div className="mission-compact-main">
+        <div className="mission-compact-head">
+          <h3>{mission.title}</h3>
+          <span className={`mission-status-badge status-${mission.status.toLowerCase()}`}>
+            {statusLabel(mission.status)}
+          </span>
+        </div>
 
-      <div className="mission-compact-meta">
-        <div className="mission-compact-row">
-          <span className="mission-detail-label">{m.labelEmployee}</span>
-          <strong>{mission.employeeName}</strong>
-        </div>
-        <div className="mission-compact-row">
-          <span className="mission-detail-label">{m.labelLocation}</span>
-          <strong>{mission.location}</strong>
-        </div>
-        <div className="mission-compact-row">
-          <span className="mission-detail-label">{m.labelTime}</span>
-          <strong>{formatDateTime(mission.scheduledAt, lang)}</strong>
-        </div>
-        <div className="mission-compact-row">
-          <span className="mission-detail-label">{m.labelContact}</span>
-          <strong dir="auto">{mission.clientContact}</strong>
+        <div className="mission-compact-meta">
+          <div className="mission-compact-row">
+            <span className="mission-detail-label">{m.labelEmployee}:</span>
+            <strong>{mission.employeeName}</strong>
+          </div>
+          <div className="mission-compact-row">
+            <span className="mission-detail-label">{m.labelLocation}:</span>
+            <strong>{mission.location}</strong>
+          </div>
+          <div className="mission-compact-row">
+            <span className="mission-detail-label">{m.labelTime}:</span>
+            <strong>{formatDateTime(mission.scheduledAt, lang)}</strong>
+          </div>
+          <div className="mission-compact-row">
+            <span className="mission-detail-label">{m.labelContact}:</span>
+            <strong dir="auto">{mission.clientContact}</strong>
+          </div>
         </div>
       </div>
 
@@ -953,6 +946,7 @@ export function MissionsPage({
         lang={lang}
         token={token}
         user={user}
+        activeRoute="missions"
         onToggleLang={onToggleLang}
         onNavigate={onNavigate}
         onSignOut={onSignOut}
@@ -1007,6 +1001,72 @@ export function MissionsPage({
           </section>
         ) : (
           <>
+            {isManagement && (
+              <section className="missions-kpi-grid">
+                <div className="missions-kpi-card">
+                  <span className="missions-kpi-label">{m.kpiTotal}</span>
+                  <strong className="missions-kpi-value">{kpis.total}</strong>
+                </div>
+                <div className="missions-kpi-card past">
+                  <span className="missions-kpi-label">{m.kpiPast}</span>
+                  <strong className="missions-kpi-value">{kpis.past}</strong>
+                </div>
+                <div className="missions-kpi-card upcoming">
+                  <span className="missions-kpi-label">{m.kpiUpcoming}</span>
+                  <strong className="missions-kpi-value">{kpis.upcoming}</strong>
+                </div>
+                <div className="missions-kpi-card files">
+                  <span className="missions-kpi-label">{m.kpiFiles}</span>
+                  <strong className="missions-kpi-value">{kpis.files}</strong>
+                </div>
+              </section>
+            )}
+
+            <section className="users-panel">
+              <div className="missions-section-head">
+                <div>
+                  <h2>{m.allMissionsTitle}</h2>
+                </div>
+                <span className="missions-count-pill">{filteredMissions.length}</span>
+              </div>
+
+              <div className="missions-controls-row">
+                {isManagement && (
+                  <div className="missions-filter-tabs">
+                    {(['Upcoming', 'Past'] as const).map((option) => (
+                      <button
+                        key={option}
+                        type="button"
+                        className={`missions-tab-btn ${filter === option ? 'active' : ''}`}
+                        onClick={() => setFilter(option)}
+                      >
+                        {option === 'Upcoming' ? m.filterUpcoming : m.filterPast}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <input
+                  type="search"
+                  className="missions-search-input"
+                  placeholder={m.searchPlaceholder}
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                />
+              </div>
+
+              {loadingMissions ? (
+                <p className="missions-muted-empty">{m.loadingMissions}</p>
+              ) : filteredMissions.length === 0 ? (
+                <p className="missions-muted-empty">
+                  {isManagement ? m.emptyFiltered : m.employeeMissionsEmpty}
+                </p>
+              ) : (
+                <div className="missions-compact-grid">
+                  {filteredMissions.map(renderCompactMissionCard)}
+                </div>
+              )}
+            </section>
+
             {isManagement && showForm && (
               <section className="users-panel">
                 <div className="missions-section-head">
@@ -1200,92 +1260,6 @@ export function MissionsPage({
                 </form>
               </section>
             )}
-
-            {isManagement && (
-              <>
-                <section className="missions-kpi-grid">
-                  <div className="missions-kpi-card">
-                    <span className="missions-kpi-label">{m.kpiTotal}</span>
-                    <strong className="missions-kpi-value">{kpis.total}</strong>
-                  </div>
-                  <div className="missions-kpi-card past">
-                    <span className="missions-kpi-label">{m.kpiPast}</span>
-                    <strong className="missions-kpi-value">{kpis.past}</strong>
-                  </div>
-                  <div className="missions-kpi-card upcoming">
-                    <span className="missions-kpi-label">{m.kpiUpcoming}</span>
-                    <strong className="missions-kpi-value">{kpis.upcoming}</strong>
-                  </div>
-                  <div className="missions-kpi-card files">
-                    <span className="missions-kpi-label">{m.kpiFiles}</span>
-                    <strong className="missions-kpi-value">{kpis.files}</strong>
-                  </div>
-                </section>
-
-                <section className="users-panel">
-                  <div className="missions-section-head">
-                    <div>
-                      <h2>{m.pastBriefTitle}</h2>
-                      <p className="missions-section-sub">{m.pastBriefSubtitle}</p>
-                    </div>
-                    <span className="missions-count-pill">{pastMissions.length}</span>
-                  </div>
-
-                  {pastMissions.length === 0 ? (
-                    <p className="missions-muted-empty">{m.pastBriefEmpty}</p>
-                  ) : (
-                    <div className="missions-compact-grid">
-                      {pastMissions.map(renderCompactMissionCard)}
-                    </div>
-                  )}
-                </section>
-              </>
-            )}
-
-            <section className="users-panel">
-              <div className="missions-section-head">
-                <div>
-                  <h2>{m.allMissionsTitle}</h2>
-                </div>
-                <span className="missions-count-pill">{filteredMissions.length}</span>
-              </div>
-
-              <div className="missions-controls-row">
-                {isManagement && (
-                  <div className="missions-filter-tabs">
-                    {(['All', 'Past', 'Upcoming'] as const).map((option) => (
-                      <button
-                        key={option}
-                        type="button"
-                        className={`missions-tab-btn ${filter === option ? 'active' : ''}`}
-                        onClick={() => setFilter(option)}
-                      >
-                        {option === 'All' ? m.filterAll : option === 'Past' ? m.filterPast : m.filterUpcoming}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <input
-                  type="search"
-                  className="missions-search-input"
-                  placeholder={m.searchPlaceholder}
-                  value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                />
-              </div>
-
-              {loadingMissions ? (
-                <p className="missions-muted-empty">{m.loadingMissions}</p>
-              ) : filteredMissions.length === 0 ? (
-                <p className="missions-muted-empty">
-                  {isManagement ? m.emptyFiltered : m.employeeMissionsEmpty}
-                </p>
-              ) : (
-                <div className="missions-compact-grid">
-                  {filteredMissions.map(renderCompactMissionCard)}
-                </div>
-              )}
-            </section>
           </>
         )}
       </main>

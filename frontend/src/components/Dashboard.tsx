@@ -6,14 +6,13 @@ import {
   addProjectEmployeesApi,
   approveProjectApi,
   createTaskApi,
-  createUserApi,
+  deleteProjectApi,
   downloadProjectFileApi,
   fetchProjectsApi,
   fetchUsersApi,
-  resetUserPasswordApi,
   updateTaskAssigneesApi,
+  updateTaskApi,
   updateTaskStatusApi,
-  updateUserStatusApi,
 } from '../services/api'
 import type {
   AppRoute,
@@ -24,10 +23,8 @@ import type {
   ProjectTask,
   TaskStatus,
   UserProfile,
-  UserRole,
 } from '../types/auth'
 
-const JOB_TITLE_OPTIONS: JobTitle[] = ['Engineer', 'Technician', 'Worker', 'Assistant']
 const TASK_STATUS_OPTIONS: TaskStatus[] = ['Todo', 'InProgress', 'Done']
 
 interface DashboardProps {
@@ -45,18 +42,12 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
   const isManagement = user.role === 'Management'
 
   const [users, setUsers] = useState<UserProfile[]>([])
-  const [loadingUsers, setLoadingUsers] = useState(isManagement)
-  const [usersError, setUsersError] = useState<string | null>(null)
-  const [actionFeedback, setActionFeedback] = useState<string | null>(null)
-
-  const [searchQuery, setSearchQuery] = useState('')
-  const [roleFilter, setRoleFilter] = useState<'All' | UserRole>('All')
 
   // Projects state
   const [projects, setProjects] = useState<Project[]>([])
   const [loadingProjects, setLoadingProjects] = useState(isManagement)
   const [projectsError, setProjectsError] = useState<string | null>(null)
-  const [projectFeedback] = useState<string | null>(null)
+  const [projectFeedback, setProjectFeedback] = useState<string | null>(null)
   const [projectSearch, setProjectSearch] = useState('')
   const [projectView, setProjectView] = useState<'current' | 'completed'>('current')
 
@@ -76,6 +67,14 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
   const [assignDrafts, setAssignDrafts] = useState<Record<string, string>>({})
   const [assigningTaskId, setAssigningTaskId] = useState<string | null>(null)
   const [approvingProjectId, setApprovingProjectId] = useState<string | null>(null)
+  const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null)
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null)
+  const [editTaskTitle, setEditTaskTitle] = useState('')
+  const [editTaskDescription, setEditTaskDescription] = useState('')
+  const [editTaskStartDate, setEditTaskStartDate] = useState('')
+  const [editTaskDeliveryDate, setEditTaskDeliveryDate] = useState('')
+  const [editTaskTransferTo, setEditTaskTransferTo] = useState('')
+  const [savingTask, setSavingTask] = useState(false)
 
   // Add employees to an existing project
   const [showAddEmployees, setShowAddEmployees] = useState(false)
@@ -83,23 +82,6 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
   const [addingEmployees, setAddingEmployees] = useState(false)
   const [addEmployeesError, setAddEmployeesError] = useState<string | null>(null)
   const [addEmployeesFeedback, setAddEmployeesFeedback] = useState<string | null>(null)
-
-  // Create user modal state
-  const [showCreateModal, setShowCreateModal] = useState(false)
-  const [newFullName, setNewFullName] = useState('')
-  const [newUsername, setNewUsername] = useState('')
-  const [newDepartment, setNewDepartment] = useState('')
-  const [newRole, setNewRole] = useState<UserRole>('Employee')
-  const [newJobTitle, setNewJobTitle] = useState<JobTitle>('Engineer')
-  const [newPassword, setNewPassword] = useState('')
-  const [creating, setCreating] = useState(false)
-  const [createError, setCreateError] = useState<string | null>(null)
-
-  // Reset password modal state
-  const [resetTarget, setResetTarget] = useState<UserProfile | null>(null)
-  const [resetPasswordVal, setResetPasswordVal] = useState('')
-  const [resetting, setResetting] = useState(false)
-  const [resetError, setResetError] = useState<string | null>(null)
 
   const handleAssignTask = async (projectId: string, taskId: string) => {
     const selectedEmployeeId = assignDrafts[taskId]
@@ -139,6 +121,118 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
     }
   }
 
+  const toDateTimeLocalInput = (iso: string | null) => {
+    if (!iso) return ''
+    const date = new Date(iso)
+    if (Number.isNaN(date.getTime())) return ''
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+  }
+
+  const formatTaskDate = (iso: string | null) => {
+    if (!iso) return d.projectNoDate
+    return new Date(iso).toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-US', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    })
+  }
+
+  const openEditTask = (task: ProjectTask) => {
+    setEditingTaskId(task.id)
+    setEditTaskTitle(task.title)
+    setEditTaskDescription(task.description ?? '')
+    setEditTaskStartDate(toDateTimeLocalInput(task.startDate))
+    setEditTaskDeliveryDate(toDateTimeLocalInput(task.deliveryDate))
+    setEditTaskTransferTo('')
+    setTaskError(null)
+    setTaskFeedback(null)
+  }
+
+  const cancelEditTask = () => {
+    setEditingTaskId(null)
+    setEditTaskTitle('')
+    setEditTaskDescription('')
+    setEditTaskStartDate('')
+    setEditTaskDeliveryDate('')
+    setEditTaskTransferTo('')
+  }
+
+  const handleUpdateTask = async (
+    event: FormEvent,
+    projectId: string,
+    task: ProjectTask,
+    fromEmployeeId?: string,
+  ) => {
+    event.preventDefault()
+    if (
+      editTaskStartDate &&
+      editTaskDeliveryDate &&
+      editTaskDeliveryDate < editTaskStartDate
+    ) {
+      setTaskError(t.errors.INVALID_DATE_RANGE)
+      return
+    }
+    setSavingTask(true)
+    setTaskError(null)
+    setTaskFeedback(null)
+    try {
+      let updated = await updateTaskApi(token, projectId, task.id, {
+        title: editTaskTitle.trim(),
+        description: editTaskDescription.trim(),
+        startDate: editTaskStartDate || null,
+        deliveryDate: editTaskDeliveryDate || null,
+      })
+
+      if (editTaskTransferTo && fromEmployeeId) {
+        const currentAssigneeIds =
+          task.assignees && task.assignees.length > 0
+            ? task.assignees.map((a) => a.id)
+            : task.employeeId
+              ? [task.employeeId]
+              : []
+        const nextAssigneeIds = Array.from(
+          new Set([
+            ...currentAssigneeIds.filter((id) => id !== fromEmployeeId),
+            editTaskTransferTo,
+          ]),
+        )
+        updated = await updateTaskAssigneesApi(
+          token,
+          projectId,
+          task.id,
+          nextAssigneeIds,
+        )
+      }
+
+      setProjects((prev) =>
+        prev.map((project) =>
+          project.id === projectId
+            ? {
+                ...project,
+                tasks: project.tasks.map((item) =>
+                  item.id === task.id ? updated : item,
+                ),
+              }
+            : project,
+        ),
+      )
+      cancelEditTask()
+      setTaskFeedback(d.taskUpdateSuccess)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onSignOut()
+        return
+      }
+      setTaskError(
+        err instanceof ApiError
+          ? translateError(lang, err.code, err.accountRole, err.message)
+          : t.errors.UNKNOWN,
+      )
+    } finally {
+      setSavingTask(false)
+    }
+  }
+
   const handleApproveProject = async (projectId: string) => {
     setApprovingProjectId(projectId)
     setTaskError(null)
@@ -159,6 +253,40 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
       )
     } finally {
       setApprovingProjectId(null)
+    }
+  }
+
+  const handleDeleteProject = async (projectId: string) => {
+    if (!window.confirm(d.deleteProjectConfirm)) {
+      return
+    }
+    setDeletingProjectId(projectId)
+    setProjectsError(null)
+    setProjectFeedback(null)
+    setTaskError(null)
+    try {
+      await deleteProjectApi(token, projectId)
+      setProjects((prev) => prev.filter((p) => p.id !== projectId))
+      if (openProjectId === projectId) {
+        closeProjectDetails()
+      }
+      setProjectFeedback(d.projectDeletedSuccess)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onSignOut()
+        return
+      }
+      const message =
+        err instanceof ApiError
+          ? translateError(lang, err.code, err.accountRole, err.message)
+          : t.errors.UNKNOWN
+      if (openProjectId === projectId) {
+        setTaskError(message)
+      } else {
+        setProjectsError(message)
+      }
+    } finally {
+      setDeletingProjectId(null)
     }
   }
 
@@ -249,84 +377,6 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
     )
   }
 
-  const handleToggleStatus = async (target: UserProfile) => {
-    if (target.id === user.id) return
-    setActionFeedback(null)
-    setUsersError(null)
-    try {
-      const updated = await updateUserStatusApi(token, target.id, !target.isActive)
-      setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)))
-      setActionFeedback(d.createSuccess)
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onSignOut()
-        return
-      }
-      setUsersError(
-        err instanceof ApiError
-          ? translateError(lang, err.code, err.accountRole, err.message)
-          : t.errors.UNKNOWN,
-      )
-    }
-  }
-
-  const handleCreateUser = async (e: FormEvent) => {
-    e.preventDefault()
-    setCreateError(null)
-    setActionFeedback(null)
-
-    setCreating(true)
-    try {
-      const created = await createUserApi(token, {
-        fullName: newFullName.trim(),
-        username: newUsername.trim(),
-        department: newDepartment.trim(),
-        role: newRole,
-        jobTitle: newJobTitle,
-        password: newPassword,
-      })
-      setUsers((prev) => [created, ...prev])
-      setShowCreateModal(false)
-      setNewFullName('')
-      setNewUsername('')
-      setNewDepartment('')
-      setNewRole('Employee')
-      setNewJobTitle('Engineer')
-      setNewPassword('')
-      setActionFeedback(d.createSuccess)
-    } catch (err) {
-      setCreateError(
-        err instanceof ApiError
-          ? translateError(lang, err.code, err.accountRole, err.message)
-          : t.errors.UNKNOWN,
-      )
-    } finally {
-      setCreating(false)
-    }
-  }
-
-  const loadUsers = useCallback(async () => {
-    if (!isManagement) return
-    setLoadingUsers(true)
-    setUsersError(null)
-    try {
-      const list = await fetchUsersApi(token)
-      setUsers(list)
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onSignOut()
-        return
-      }
-      setUsersError(
-        err instanceof ApiError
-          ? translateError(lang, err.code, err.accountRole, err.message)
-          : t.errors.UNKNOWN,
-      )
-    } finally {
-      setLoadingUsers(false)
-    }
-  }, [isManagement, lang, onSignOut, t.errors.UNKNOWN, token])
-
   useEffect(() => {
     if (!isManagement) return
     let active = true
@@ -334,29 +384,16 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
       .then((list) => {
         if (active) {
           setUsers(list)
-          setUsersError(null)
         }
       })
-      .catch((err) => {
-        if (!active) return
-        if (err instanceof ApiError && err.status === 401) {
-          onSignOut()
-          return
-        }
-        setUsersError(
-          err instanceof ApiError
-            ? translateError(lang, err.code, err.accountRole, err.message)
-            : t.errors.UNKNOWN,
-        )
-      })
-      .finally(() => {
-        if (active) setLoadingUsers(false)
+      .catch(() => {
+        // Handled when opening project employee picker if needed
       })
 
     return () => {
       active = false
     }
-  }, [isManagement, lang, onSignOut, t.errors.UNKNOWN, token])
+  }, [isManagement, token])
 
   const loadProjects = useCallback(async () => {
     if (!isManagement) return
@@ -410,19 +447,6 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
       active = false
     }
   }, [isManagement, lang, onSignOut, t.errors.UNKNOWN, token])
-
-  const filteredUsers = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase()
-    return users.filter((u) => {
-      if (roleFilter !== 'All' && u.role !== roleFilter) return false
-      if (!q) return true
-      return (
-        u.fullName.toLowerCase().includes(q) ||
-        u.username.toLowerCase().includes(q) ||
-        u.department.toLowerCase().includes(q)
-      )
-    })
-  }, [roleFilter, searchQuery, users])
 
   const projectStats = useMemo(() => {
     const total = projects.length
@@ -571,37 +595,6 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
     }
   }
 
-  const handleResetPassword = async (e: FormEvent) => {
-    e.preventDefault()
-    if (!resetTarget) return
-    setResetError(null)
-    setActionFeedback(null)
-
-    setResetting(true)
-    try {
-      await resetUserPasswordApi(token, resetTarget.id, resetPasswordVal)
-      setResetTarget(null)
-      setResetPasswordVal('')
-      setActionFeedback(d.resetSuccess)
-    } catch (err) {
-      setResetError(
-        err instanceof ApiError
-          ? translateError(lang, err.code, err.accountRole, err.message)
-          : t.errors.UNKNOWN,
-      )
-    } finally {
-      setResetting(false)
-    }
-  }
-
-  const formatDate = (iso: string | null) => {
-    if (!iso) return d.firstLogin
-    return new Date(iso).toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-US', {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-    })
-  }
-
   const formatProjectDate = (iso: string | null) => {
     if (!iso) return d.projectNoDate
     return new Date(iso).toLocaleDateString(lang === 'ar' ? 'ar-EG' : 'en-US', {
@@ -615,6 +608,7 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
         lang={lang}
         token={token}
         user={user}
+        activeRoute="dashboard"
         onToggleLang={onToggleLang}
         onNavigate={onNavigate}
         onSignOut={onSignOut}
@@ -712,9 +706,9 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                 <div className="projects-grid">
                   {filteredProjects.map((project) => (
                     <article key={project.id} className="project-card">
-                      <div className="project-card-head">
-                        <h3>{project.name}</h3>
-                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                      <div className="project-row-main">
+                        <div className="project-row-title">
+                          <h3>{project.name}</h3>
                           {project.isApproved === false && (
                             <span className="report-approval-badge pending">
                               ⏳ {d.pendingApprovalBadge}
@@ -724,215 +718,61 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                             {projectStatusLabel(project.status)}
                           </span>
                         </div>
-                      </div>
-                      {project.description && (
-                        <p className="project-desc">{project.description}</p>
-                      )}
-                      <div className="project-meta">
-                        <div className="project-meta-item">
-                          <span>{d.projectDept}</span>
-                          <strong>{project.department || 'â€”'}</strong>
-                        </div>
-                        <div className="project-meta-item">
-                          <span>{d.projectLocation}</span>
-                          <strong>{project.location || d.projectNoLocation}</strong>
-                        </div>
-                        <div className="project-meta-item">
-                          <span>{d.projectStart}</span>
-                          <strong>{formatProjectDate(project.startDate)}</strong>
-                        </div>
-                        <div className="project-meta-item">
-                          <span>{d.projectDelivery}</span>
-                          <strong>{formatProjectDate(project.deliveryDate)}</strong>
-                        </div>
-                        <div className="project-meta-item">
-                          <span>{d.projectCreatedByLabel}</span>
-                          <strong>{project.createdByName || '—'}</strong>
-                        </div>
-                      </div>
-                      <div className="project-employees">
-                        <span className="project-employees-label">{d.projectEmployees}</span>
-                        {project.employees.length === 0 ? (
-                          <span className="project-employees-empty">{d.projectNoEmployees}</span>
-                        ) : (
-                          <div className="project-employee-chips">
-                            {project.employees.map((employee) => (
-                              <span
-                                key={employee.id}
-                                className="project-employee-chip"
-                                title={employee.department}
-                              >
-                                {employee.fullName}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                      <footer className="project-footer">
-                        <span>
-                          {d.projectAddedBy} {project.createdByName || 'â€”'}
-                        </span>
-                        <div className="project-footer-end">
+                        <div className="project-row-meta">
+                          {project.department && (
+                            <span>
+                              <strong>{d.projectDept}:</strong> {project.department}
+                            </span>
+                          )}
                           <span>
-                            {project.tasks.length} {d.taskCount}
+                            <strong>{d.projectLocation}:</strong>{' '}
+                            {project.location || d.projectNoLocation}
                           </span>
+                          <span>
+                            <strong>{d.projectStart}:</strong>{' '}
+                            {formatProjectDate(project.startDate)}
+                          </span>
+                          <span>
+                            <strong>{d.projectDelivery}:</strong>{' '}
+                            {formatProjectDate(project.deliveryDate)}
+                          </span>
+                          <span>
+                            <strong>{project.tasks.length}</strong> {d.taskCount}
+                          </span>
+                          <span>
+                            <strong>{d.projectEmployees}:</strong>{' '}
+                            {project.employees.length === 0
+                              ? d.projectNoEmployees
+                              : project.employees.map((e) => e.fullName).join('، ')}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="project-row-actions">
+                        <button
+                          type="button"
+                          className="table-btn"
+                          onClick={() => openProjectDetails(project)}
+                        >
+                          {d.openProject}
+                        </button>
+                        {isManagement && (
                           <button
                             type="button"
-                            className="table-btn"
-                            onClick={() => openProjectDetails(project)}
+                            className="danger-solid-btn"
+                            disabled={deletingProjectId === project.id}
+                            onClick={() => void handleDeleteProject(project.id)}
                           >
-                            {d.openProject}
+                            {deletingProjectId === project.id
+                              ? d.deletingProjectBtn
+                              : `⚠ ${d.deleteProjectBtn}`}
                           </button>
-                        </div>
-                      </footer>
+                        )}
+                      </div>
                     </article>
                   ))}
                 </div>
               )}
-            </section>
-
-            {/* User Management Panel */}
-            <section className="users-panel">
-              <div className="panel-header">
-                <div>
-                  <h2>{d.usersTitle}</h2>
-                  <p>{d.usersSubtitle}</p>
-                </div>
-                <button
-                  type="button"
-                  className="primary-btn"
-                  onClick={() => {
-                    setCreateError(null)
-                    setShowCreateModal(true)
-                  }}
-                >
-                  {d.addUserBtn}
-                </button>
-              </div>
-
-              <div className="panel-toolbar">
-                <input
-                  type="search"
-                  className="search-input"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={d.searchPlaceholder}
-                />
-                <div className="filter-pills">
-                  {(['All', 'Management', 'Employee'] as const).map((filterKey) => (
-                    <button
-                      key={filterKey}
-                      type="button"
-                      className={`filter-pill ${roleFilter === filterKey ? 'active' : ''}`}
-                      onClick={() => setRoleFilter(filterKey)}
-                    >
-                      {filterKey === 'All'
-                        ? d.filterAll
-                        : filterKey === 'Management'
-                          ? d.filterManagement
-                          : d.filterEmployee}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {actionFeedback && <div className="alert-success">{actionFeedback}</div>}
-              {usersError && (
-                <div className="alert-error">
-                  <span>{usersError}</span>
-                  <button type="button" className="alert-action" onClick={loadUsers}>
-                    â†»
-                  </button>
-                </div>
-              )}
-
-              <div className="table-wrap">
-                <table className="users-table">
-                  <thead>
-                    <tr>
-                      <th>{d.colName}</th>
-                      <th>{d.colUsername}</th>
-                      <th>{d.colRole}</th>
-                      <th>{d.colJobTitle}</th>
-                      <th>{d.colDepartment}</th>
-                      <th>{d.colStatus}</th>
-                      <th>{d.colLastLogin}</th>
-                      <th>{d.colActions}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {loadingUsers ? (
-                      <tr>
-                        <td colSpan={8} className="table-empty">
-                          ...
-                        </td>
-                      </tr>
-                    ) : filteredUsers.length === 0 ? (
-                      <tr>
-                        <td colSpan={8} className="table-empty">
-                          â€”
-                        </td>
-                      </tr>
-                    ) : (
-                      filteredUsers.map((item) => {
-                        const isSelf = item.id === user.id
-                        return (
-                          <tr key={item.id}>
-                            <td>
-                              <div className="cell-name">
-                                <span>{item.fullName}</span>
-                                {isSelf && <span className="you-tag">{d.youBadge}</span>}
-                              </div>
-                            </td>
-                            <td dir="ltr">
-                              <code className="username-code">{item.username}</code>
-                            </td>
-                            <td>
-                              <span className={`role-badge ${item.role.toLowerCase()}`}>
-                                {t.roles[item.role]}
-                              </span>
-                            </td>
-                            <td>{jobTitleLabel(item.jobTitle)}</td>
-                            <td>{item.department}</td>
-                            <td>
-                              <span
-                                className={`status-pill ${item.isActive ? 'status-ok' : 'status-err'}`}
-                              >
-                                <span className="status-indicator" />
-                                {item.isActive ? d.active : d.inactive}
-                              </span>
-                            </td>
-                            <td className="date-cell">{formatDate(item.lastLoginAtUtc)}</td>
-                            <td>
-                              <div className="row-actions">
-                                <button
-                                  type="button"
-                                  className="table-btn"
-                                  disabled={isSelf}
-                                  onClick={() => handleToggleStatus(item)}
-                                >
-                                  {item.isActive ? d.disableBtn : d.enableBtn}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="table-btn"
-                                  onClick={() => {
-                                    setResetTarget(item)
-                                    setResetPasswordVal('')
-                                    setResetError(null)
-                                  }}
-                                >
-                                  {d.resetPassBtn}
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        )
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
             </section>
           </>
         )}
@@ -943,23 +783,21 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
         <div className="modal-backdrop" role="dialog" aria-modal="true">
           <div className="modal-card project-detail-modal">
             <div className="project-detail-head">
-              <div>
-                <p className="welcome-eyebrow">{d.projectsTitle}</p>
+              <div className="project-detail-title-wrap">
                 <h3>{openProject.name}</h3>
+                <div className="project-detail-badges">
+                  {openProject.isApproved === false ? (
+                    <span className="report-approval-badge pending">
+                      ⏳ {d.pendingApprovalBadge}
+                    </span>
+                  ) : (
+                    <span className="report-approval-badge approved">
+                      ✓ {d.approvedMainProjectBadge}
+                    </span>
+                  )}
+                </div>
               </div>
               <div className="project-detail-head-actions">
-                {openProject.isApproved === false ? (
-                  <span className="report-approval-badge pending">
-                    ⏳ {d.pendingApprovalBadge}
-                  </span>
-                ) : (
-                  <span className="report-approval-badge approved">
-                    ✓ {d.approvedMainProjectBadge}
-                  </span>
-                )}
-                <span className={`project-status ${openProject.status.toLowerCase()}`}>
-                  {projectStatusLabel(openProject.status)}
-                </span>
                 <button
                   type="button"
                   className="table-btn"
@@ -971,10 +809,26 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                 >
                   {d.addEmployeesBtn}
                 </button>
-                <button type="button" className="ghost-btn" onClick={closeProjectDetails}>
-                  {d.closeProject}
-                </button>
+                {isManagement && (
+                  <button
+                    type="button"
+                    className="danger-solid-btn"
+                    disabled={deletingProjectId === openProject.id}
+                    onClick={() => void handleDeleteProject(openProject.id)}
+                  >
+                    {deletingProjectId === openProject.id
+                      ? d.deletingProjectBtn
+                      : `⚠ ${d.deleteProjectBtn}`}
+                  </button>
+                )}
               </div>
+              <button
+                type="button"
+                className="ghost-btn project-detail-close-btn"
+                onClick={closeProjectDetails}
+              >
+                ✕ {d.closeProject}
+              </button>
             </div>
 
             {openProject.isApproved === false && (
@@ -1114,15 +968,33 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                     </div>
                     <ul className="task-list">
                       {unassignedTasks.map((task) => (
-                        <li key={task.id} className="task-item">
+                        <li key={task.id} className="task-item" style={{ flexWrap: 'wrap' }}>
                           <div className="task-item-main">
                             <strong>{task.title}</strong>
                             {task.description && <p>{task.description}</p>}
+                            {(task.startDate || task.deliveryDate) && (
+                              <span className="task-dates">
+                                {formatTaskDate(task.startDate)} → {formatTaskDate(task.deliveryDate)}
+                              </span>
+                            )}
                           </div>
                           <div className="task-item-actions" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
                             <span className={`task-status-badge ${task.status.toLowerCase()}`}>
                               {taskStatusLabel(task.status)}
                             </span>
+                            <button
+                              type="button"
+                              className={`icon-edit-btn ${editingTaskId === task.id ? 'active' : ''}`}
+                              title={d.editTaskBtn}
+                              aria-label={d.editTaskBtn}
+                              onClick={() =>
+                                editingTaskId === task.id
+                                  ? cancelEditTask()
+                                  : openEditTask(task)
+                              }
+                            >
+                              ✎
+                            </button>
                             <select
                               value={assignDrafts[task.id] ?? ''}
                               onChange={(e) =>
@@ -1148,6 +1020,71 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                               {d.assignTaskBtn}
                             </button>
                           </div>
+                          {editingTaskId === task.id && (
+                            <form
+                              className="task-form"
+                              style={{ width: '100%', marginTop: '10px' }}
+                              onSubmit={(e) => void handleUpdateTask(e, openProject.id, task)}
+                            >
+                              <div className="field-group">
+                                <label>{d.taskTitle}</label>
+                                <input
+                                  type="text"
+                                  value={editTaskTitle}
+                                  onChange={(e) => setEditTaskTitle(e.target.value)}
+                                  placeholder={d.taskTitlePh}
+                                  required
+                                  minLength={2}
+                                  maxLength={200}
+                                />
+                              </div>
+                              <div className="field-group">
+                                <label>{d.taskDescription}</label>
+                                <textarea
+                                  rows={2}
+                                  value={editTaskDescription}
+                                  onChange={(e) => setEditTaskDescription(e.target.value)}
+                                  placeholder={d.taskDescriptionPh}
+                                  maxLength={1000}
+                                />
+                              </div>
+                              <div className="task-form-footer">
+                                <div className="field-group">
+                                  <label>{d.taskStartDate}</label>
+                                  <input
+                                    type="datetime-local"
+                                    value={editTaskStartDate}
+                                    onChange={(e) => setEditTaskStartDate(e.target.value)}
+                                  />
+                                </div>
+                                <div className="field-group">
+                                  <label>{d.taskDeliveryDate}</label>
+                                  <input
+                                    type="datetime-local"
+                                    value={editTaskDeliveryDate}
+                                    onChange={(e) => setEditTaskDeliveryDate(e.target.value)}
+                                  />
+                                </div>
+                                <div className="task-form-actions">
+                                  <button
+                                    type="button"
+                                    className="ghost-btn"
+                                    onClick={cancelEditTask}
+                                    disabled={savingTask}
+                                  >
+                                    {d.modalCancel}
+                                  </button>
+                                  <button
+                                    type="submit"
+                                    className="primary-btn"
+                                    disabled={savingTask}
+                                  >
+                                    {savingTask ? d.savingTaskBtn : d.saveTaskBtn}
+                                  </button>
+                                </div>
+                              </div>
+                            </form>
+                          )}
                         </li>
                       ))}
                     </ul>
@@ -1200,44 +1137,157 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                         <p className="employee-task-empty">{d.taskNoTasks}</p>
                       ) : (
                         <ul className="task-list">
-                          {employeeTasks.map((task) => (
-                            <li key={task.id} className="task-item">
-                              <div className="task-item-main">
-                                <strong>{task.title}</strong>
-                                {task.description && <p>{task.description}</p>}
-                                {(task.startDate || task.deliveryDate) && (
-                                  <span className="task-dates">
-                                    {formatDate(task.startDate)} â†’ {formatDate(task.deliveryDate)}
-                                  </span>
-                                )}
-                                {task.assignees && task.assignees.length > 1 && (
-                                  <div className="task-assignees">
-                                    {task.assignees.map((a) => (
-                                      <span key={a.id} className="task-assignee-chip">{a.fullName}</span>
+                          {employeeTasks.map((task) => {
+                            const availableTargets = openProject.employees.filter(
+                              (emp) =>
+                                emp.id !== employee.id &&
+                                !(task.assignees ?? []).some((a) => a.id === emp.id),
+                            )
+
+                            return (
+                              <li key={task.id} className="task-item" style={{ flexWrap: 'wrap' }}>
+                                <div className="task-item-main">
+                                  <strong>{task.title}</strong>
+                                  {task.description && <p>{task.description}</p>}
+                                  {(task.startDate || task.deliveryDate) && (
+                                    <span className="task-dates">
+                                      {formatTaskDate(task.startDate)} → {formatTaskDate(task.deliveryDate)}
+                                    </span>
+                                  )}
+                                  {task.assignees && task.assignees.length > 1 && (
+                                    <div className="task-assignees">
+                                      {task.assignees.map((a) => (
+                                        <span key={a.id} className="task-assignee-chip">{a.fullName}</span>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                                <div
+                                  className="task-item-actions"
+                                  style={{
+                                    display: 'flex',
+                                    gap: '8px',
+                                    alignItems: 'center',
+                                  }}
+                                >
+                                  <select
+                                    className={`task-status-select ${task.status.toLowerCase()}`}
+                                    value={task.status}
+                                    disabled={updatingTaskId === task.id}
+                                    onChange={(e) =>
+                                      handleTaskStatusChange(
+                                        openProject.id,
+                                        task,
+                                        e.target.value as TaskStatus,
+                                      )
+                                    }
+                                  >
+                                    {TASK_STATUS_OPTIONS.map((status) => (
+                                      <option key={status} value={status}>
+                                        {taskStatusLabel(status)}
+                                      </option>
                                     ))}
-                                  </div>
+                                  </select>
+                                  <button
+                                    type="button"
+                                    className={`icon-edit-btn ${editingTaskId === task.id ? 'active' : ''}`}
+                                    title={d.editTaskBtn}
+                                    aria-label={d.editTaskBtn}
+                                    onClick={() =>
+                                      editingTaskId === task.id
+                                        ? cancelEditTask()
+                                        : openEditTask(task)
+                                    }
+                                  >
+                                    ✎
+                                  </button>
+                                </div>
+                                {editingTaskId === task.id && (
+                                  <form
+                                    className="task-form"
+                                    style={{ width: '100%', marginTop: '10px' }}
+                                    onSubmit={(e) =>
+                                      void handleUpdateTask(e, openProject.id, task, employee.id)
+                                    }
+                                  >
+                                    <div className="field-group">
+                                      <label>{d.taskTitle}</label>
+                                      <input
+                                        type="text"
+                                        value={editTaskTitle}
+                                        onChange={(e) => setEditTaskTitle(e.target.value)}
+                                        placeholder={d.taskTitlePh}
+                                        required
+                                        minLength={2}
+                                        maxLength={200}
+                                      />
+                                    </div>
+                                    <div className="field-group">
+                                      <label>{d.taskDescription}</label>
+                                      <textarea
+                                        rows={2}
+                                        value={editTaskDescription}
+                                        onChange={(e) => setEditTaskDescription(e.target.value)}
+                                        placeholder={d.taskDescriptionPh}
+                                        maxLength={1000}
+                                      />
+                                    </div>
+                                    {availableTargets.length > 0 && (
+                                      <div className="field-group">
+                                        <label>{d.transferTaskEmployee}</label>
+                                        <select
+                                          value={editTaskTransferTo}
+                                          onChange={(e) => setEditTaskTransferTo(e.target.value)}
+                                        >
+                                          <option value="">{employee.fullName}</option>
+                                          {availableTargets.map((emp) => (
+                                            <option key={emp.id} value={emp.id}>
+                                              {emp.fullName}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                    )}
+                                    <div className="task-form-footer">
+                                      <div className="field-group">
+                                        <label>{d.taskStartDate}</label>
+                                        <input
+                                          type="datetime-local"
+                                          value={editTaskStartDate}
+                                          onChange={(e) => setEditTaskStartDate(e.target.value)}
+                                        />
+                                      </div>
+                                      <div className="field-group">
+                                        <label>{d.taskDeliveryDate}</label>
+                                        <input
+                                          type="datetime-local"
+                                          value={editTaskDeliveryDate}
+                                          onChange={(e) => setEditTaskDeliveryDate(e.target.value)}
+                                        />
+                                      </div>
+                                      <div className="task-form-actions">
+                                        <button
+                                          type="button"
+                                          className="ghost-btn"
+                                          onClick={cancelEditTask}
+                                          disabled={savingTask}
+                                        >
+                                          {d.modalCancel}
+                                        </button>
+                                        <button
+                                          type="submit"
+                                          className="primary-btn"
+                                          disabled={savingTask}
+                                        >
+                                          {savingTask ? d.savingTaskBtn : d.saveTaskBtn}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </form>
                                 )}
-                              </div>
-                              <select
-                                className={`task-status-select ${task.status.toLowerCase()}`}
-                                value={task.status}
-                                disabled={updatingTaskId === task.id}
-                                onChange={(e) =>
-                                  handleTaskStatusChange(
-                                    openProject.id,
-                                    task,
-                                    e.target.value as TaskStatus,
-                                  )
-                                }
-                              >
-                                {TASK_STATUS_OPTIONS.map((status) => (
-                                  <option key={status} value={status}>
-                                    {taskStatusLabel(status)}
-                                  </option>
-                                ))}
-                              </select>
-                            </li>
-                          ))}
+                              </li>
+                            )
+                          })}
                         </ul>
                       )}
 
@@ -1303,7 +1353,7 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                               <label htmlFor={`task-start-${employee.id}`}>{d.taskStartDate}</label>
                               <input
                                 id={`task-start-${employee.id}`}
-                                type="date"
+                                type="datetime-local"
                                 value={newTaskStartDate}
                                 onChange={(e) => setNewTaskStartDate(e.target.value)}
                               />
@@ -1312,7 +1362,7 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                               <label htmlFor={`task-delivery-${employee.id}`}>{d.taskDeliveryDate}</label>
                               <input
                                 id={`task-delivery-${employee.id}`}
-                                type="date"
+                                type="datetime-local"
                                 value={newTaskDeliveryDate}
                                 onChange={(e) => setNewTaskDeliveryDate(e.target.value)}
                               />
@@ -1371,156 +1421,6 @@ export function Dashboard({ lang, token, user, onToggleLang, onSignOut, onNaviga
                 </div>
               </div>
             )}
-          </div>
-        </div>
-      )}
-
-      {/* Create User Modal */}
-      {showCreateModal && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true">
-          <div className="modal-card">
-            <h3>{d.modalTitle}</h3>
-            {createError && <div className="alert-error">{createError}</div>}
-            <form className="modal-form" onSubmit={handleCreateUser}>
-              <div className="field-group">
-                <label htmlFor="new-fullname">{d.modalFullName}</label>
-                <input
-                  id="new-fullname"
-                  type="text"
-                  value={newFullName}
-                  onChange={(e) => setNewFullName(e.target.value)}
-                  placeholder={d.modalFullNamePh}
-                  required
-                  minLength={2}
-                />
-              </div>
-
-              <div className="field-group">
-                <label htmlFor="new-username">{d.modalUsername}</label>
-                <input
-                  id="new-username"
-                  type="text"
-                  dir="ltr"
-                  value={newUsername}
-                  onChange={(e) => setNewUsername(e.target.value)}
-                  placeholder={d.modalUsernamePh}
-                  required
-                  minLength={3}
-                  pattern="[a-zA-Z0-9._-]+"
-                />
-              </div>
-
-              <div className="modal-row-2">
-                <div className="field-group">
-                  <label htmlFor="new-role">{d.modalRole}</label>
-                  <select
-                    id="new-role"
-                    value={newRole}
-                    onChange={(e) => setNewRole(e.target.value as UserRole)}
-                  >
-                    <option value="Employee">{t.roles.Employee}</option>
-                    <option value="Management">{t.roles.Management}</option>
-                  </select>
-                </div>
-
-                <div className="field-group">
-                  <label htmlFor="new-job-title">{d.modalJobTitle}</label>
-                  <select
-                    id="new-job-title"
-                    value={newJobTitle}
-                    onChange={(e) => setNewJobTitle(e.target.value as JobTitle)}
-                  >
-                    {JOB_TITLE_OPTIONS.map((jobTitle) => (
-                      <option key={jobTitle} value={jobTitle}>
-                        {t.jobTitles[jobTitle]}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="field-group">
-                <label htmlFor="new-dept">{d.modalDepartment}</label>
-                <input
-                  id="new-dept"
-                  type="text"
-                  value={newDepartment}
-                  onChange={(e) => setNewDepartment(e.target.value)}
-                  placeholder={d.modalDepartmentPh}
-                  required
-                  minLength={2}
-                />
-              </div>
-
-              <div className="field-group">
-                <label htmlFor="new-password">{d.modalPassword}</label>
-                <input
-                  id="new-password"
-                  type="text"
-                  dir="ltr"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder={d.modalPasswordPh}
-                  required
-                  minLength={6}
-                />
-              </div>
-
-              <div className="modal-actions">
-                <button
-                  type="button"
-                  className="ghost-btn"
-                  onClick={() => setShowCreateModal(false)}
-                  disabled={creating}
-                >
-                  {d.modalCancel}
-                </button>
-                <button type="submit" className="primary-btn" disabled={creating}>
-                  {creating ? d.modalCreating : d.modalCreate}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Reset Password Modal */}
-      {resetTarget && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true">
-          <div className="modal-card">
-            <h3>
-              {d.resetModalTitle} {resetTarget.fullName} (
-              <code dir="ltr">{resetTarget.username}</code>)
-            </h3>
-            {resetError && <div className="alert-error">{resetError}</div>}
-            <form className="modal-form" onSubmit={handleResetPassword}>
-              <div className="field-group">
-                <label htmlFor="reset-pass">{d.resetNewPass}</label>
-                <input
-                  id="reset-pass"
-                  type="text"
-                  dir="ltr"
-                  value={resetPasswordVal}
-                  onChange={(e) => setResetPasswordVal(e.target.value)}
-                  placeholder={d.modalPasswordPh}
-                  required
-                  minLength={6}
-                />
-              </div>
-              <div className="modal-actions">
-                <button
-                  type="button"
-                  className="ghost-btn"
-                  onClick={() => setResetTarget(null)}
-                  disabled={resetting}
-                >
-                  {d.modalCancel}
-                </button>
-                <button type="submit" className="primary-btn" disabled={resetting}>
-                  {d.resetSave}
-                </button>
-              </div>
-            </form>
           </div>
         </div>
       )}
